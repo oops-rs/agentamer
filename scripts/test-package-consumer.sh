@@ -14,9 +14,6 @@ unset CARGO_TARGET_DIR
 cargo package --locked --no-verify --target-dir "$tmp/pkg"
 tar -xzf "$tmp/pkg/package/agentamer-0.1.0.crate" -C "$tmp"
 lib="$tmp/agentamer-0.1.0"
-# Derive the former workspace prefix from the extraction record.
-origin=$(sed -n 's|^Extracted from `oops-rs/\([a-z0-9_-]*\)` .*|\1|p' "$lib/CHANGELOG.md")
-test -n "$origin"
 mkdir -p "$tmp/consumer/src" "$tmp/consumer/tests"
 cd "$tmp/consumer"
 cp "$lib/Cargo.lock" .
@@ -77,11 +74,26 @@ fn live_binding() -> std::io::Result<()> {
 }
 RS
 # Resolve the consumer root once, retaining the archive's dependency versions.
-cargo tree -e normal,build --prefix none >tree.txt
-if grep -i "^$origin" tree.txt; then
-    echo "Unexpected dependency on the original workspace" >&2
+cargo tree --all-features --target all -e normal,build --prefix none >tree.txt
+if grep -i '^senate' tree.txt; then
+    echo "Unexpected Senate dependency" >&2
     exit 1
 fi
+# Only the consumer and the extracted crate may come from local paths.
+cargo metadata --format-version 1 --locked --all-features >metadata.json
+python3 - <<'PY'
+import json
+from pathlib import Path
+
+metadata = json.loads(Path("metadata.json").read_text(encoding="utf-8"))
+root = Path.cwd()
+allowed = {root / "Cargo.toml", root.parent / "agentamer-0.1.0" / "Cargo.toml"}
+for package in metadata["packages"]:
+    if package["name"].lower().startswith("senate") or (
+        package["source"] is None and Path(package["manifest_path"]).resolve() not in allowed
+    ):
+        raise SystemExit(f"Unexpected workspace dependency {package['name']}")
+PY
 cargo test --locked --no-default-features
 cargo test --locked --no-default-features --features process
 cargo test --locked --test standalone

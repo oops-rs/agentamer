@@ -9,7 +9,7 @@ fn main() -> io::Result<()> {
     let workspace = project.path();
     let _claude = claude::session(
         command(Path::new("claude"), workspace, Scheme::Dark).env("HOME", claude_dir.path()),
-        "01234567-89ab-4cde-8fab-0123456789ab",
+        "00000000-0000-4000-8000-000000000001",
         false,
         claude_dir.path(),
         "my-host observe",

@@ -14,8 +14,8 @@ use std::os::windows::io::RawHandle;
 use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, FILETIME, HANDLE,
-    INVALID_HANDLE_VALUE, LocalFree,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER, FILETIME,
+    GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -298,14 +298,19 @@ unsafe impl Sync for OwnerOnly {}
 impl OwnerOnly {
     /// For `user`; containers pass it on to what is created inside them.
     pub fn new(user: &Sid) -> io::Result<Self> {
-        let mut security = Self::from_sddl(&format!("D:P(A;OICI;GA;;;{})", user.string()?))?;
+        let mut security = Self::parse_descriptor(&format!("D:P(A;OICI;GA;;;{})", user.string()?))?;
         security.owner = Some(user.clone());
         Ok(security)
     }
 
     /// From an SDDL string. Tests use it to make a descriptor for someone
     /// else.
+    #[cfg(test)]
     pub fn from_sddl(sddl: &str) -> io::Result<Self> {
+        Self::parse_descriptor(sddl)
+    }
+
+    fn parse_descriptor(sddl: &str) -> io::Result<Self> {
         let sddl = wide(sddl);
         let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         // SAFETY: a NUL-terminated SDDL string; the OS allocates the
@@ -819,7 +824,7 @@ impl JobObject {
         Ok(job)
     }
 
-    /// Create (or open) a named Job Object protected by `security` with
+    /// Exclusively create a named Job Object protected by `security` with
     /// breakaway disabled.
     pub fn create_named(name: &str, security: &OwnerOnly, kill_on_close: bool) -> io::Result<Self> {
         let name = wide(name);
@@ -829,6 +834,14 @@ impl JobObject {
         let handle = unsafe { CreateJobObjectW(&raw const attrs, name.as_ptr()) };
         if handle.is_null() {
             return Err(io::Error::last_os_error());
+        }
+        // SAFETY: read the thread-local status before another Win32 call.
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            drop(Owned(handle));
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "named job object already exists",
+            ));
         }
         let job = Self(handle);
         configure_job(job.0, kill_on_close)?;
@@ -931,7 +944,7 @@ impl JobObject {
             more = unsafe { Thread32Next(snapshot.0, &mut entry) } != 0;
         }
         Err(io::Error::other(
-            "the suspended ACP process has no initial thread",
+            "the suspended process has no initial thread",
         ))
     }
 
@@ -1188,12 +1201,19 @@ mod tests {
         );
         let job = JobObject::create_named(&job_name, &OwnerOnly::current()?, true)?;
         assert_ne!(job.limit_flags()? & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0);
+        assert!(
+            matches!(JobObject::create_named(&job_name, &OwnerOnly::current()?, false),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists)
+        );
+        assert_ne!(job.limit_flags()? & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0);
         let observer = JobObject::open_query(&job_name)?;
 
+        use std::os::windows::process::CommandExt;
         let mut child = std::process::Command::new("cmd")
             .args(["/c", "ping -n 15 127.0.0.1 >nul"])
+            .creation_flags(windows_sys::Win32::System::Threading::CREATE_SUSPENDED)
             .spawn()?;
-        job.assign_pid(child.id())?;
+        job.admit_suspended(child.id())?;
         assert!(observer.contains_pid(child.id())?);
 
         drop(observer);

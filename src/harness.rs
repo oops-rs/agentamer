@@ -16,6 +16,8 @@ pub struct StdioServer<'a> {
     pub name: &'a str,
     pub command: &'a str,
     pub args: &'a [&'a str],
+    /// Codex serializes these overrides into process argv via -c.
+    /// Never include secrets here.
     pub env: &'a [(&'a str, &'a str)],
 }
 
@@ -45,9 +47,16 @@ pub fn command(program: &Path, cwd: &Path, scheme: Scheme) -> Launch {
         .utf8_locale()
 }
 
-#[cfg(any(feature = "claude", feature = "codex"))]
-fn valid_session_id(id: &str) -> bool {
-    !id.is_empty() && id.trim() == id && !id.chars().any(char::is_control)
+#[cfg(any(feature = "claude", feature = "agy"))]
+fn valid_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
 }
 
 /// Write in a private, per-launch directory owned and removed by the caller.

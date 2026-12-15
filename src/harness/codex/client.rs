@@ -1,13 +1,13 @@
 //! JSON-RPC operations on a caller-authenticated Codex WebSocket.
 //! Delivery, retries and authorization are the embedding application's.
-use std::{path::Path, time::Duration};
+use std::{fmt, path::Path, time::Duration};
 
 use super::ws::{WebSocket, WsReader, WsWriter};
 use super::{ExpectedHook, ExpectedHookSource, canonical_plain_path};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-#[derive(Debug, thiserror::Error)]
+#[derive(thiserror::Error)]
 pub enum RpcError {
     #[error("Codex app-server connection: {0}")]
     Io(#[from] std::io::Error),
@@ -19,8 +19,19 @@ pub enum RpcError {
         code: i64,
         message: String,
     },
-    #[error("Codex thread {0} is not loaded in the app-server")]
+    #[error("Codex thread is not loaded in the app-server")]
     NotLoaded(String),
+}
+
+impl fmt::Debug for RpcError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotLoaded(_) => f.write_str("NotLoaded(<redacted>)"),
+            Self::Io(error) => f.debug_tuple("Io").field(&error.kind()).finish(),
+            // Only fixed local protocol diagnostics and classified RPC errors.
+            Self::Protocol(_) | Self::Rpc { .. } => fmt::Display::fmt(self, f),
+        }
+    }
 }
 
 impl RpcError {
@@ -60,13 +71,28 @@ impl RpcError {
 }
 
 /// `thread.status.type`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum ThreadState {
     Idle,
     Active { flags: Vec<String> },
     NotLoaded,
     SystemError,
     Other(String),
+}
+
+impl fmt::Debug for ThreadState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Idle => f.write_str("Idle"),
+            Self::NotLoaded => f.write_str("NotLoaded"),
+            Self::SystemError => f.write_str("SystemError"),
+            Self::Other(_) => f.write_str("Other(<redacted>)"),
+            Self::Active { flags } => f
+                .debug_struct("Active")
+                .field("flag_count", &flags.len())
+                .finish(),
+        }
+    }
 }
 
 impl ThreadState {
@@ -94,7 +120,7 @@ impl ThreadState {
 
 /// One row of Codex's `model/list`: supported launch settings. A list
 /// the row leaves out is `None`, unknown, and judged by Codex itself.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CodexModel {
     pub id: String,
     pub is_default: bool,
@@ -103,6 +129,17 @@ pub struct CodexModel {
     /// Service tier ids beyond standard: `serviceTiers[].id`, or an older
     /// catalog's bare `additionalSpeedTiers`.
     pub tiers: Option<Vec<String>>,
+}
+
+impl fmt::Debug for CodexModel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CodexModel")
+            .field("id", &"<redacted>")
+            .field("is_default", &self.is_default)
+            .field("effort_count", &self.efforts.as_ref().map(Vec::len))
+            .field("tier_count", &self.tiers.as_ref().map(Vec::len))
+            .finish()
+    }
 }
 
 impl CodexModel {
@@ -195,6 +232,7 @@ impl Review {
 
 /// In ascending order of diagnostic priority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum HookCoverageState {
     Verified,
     Unknown,
@@ -480,7 +518,10 @@ impl Client {
             if let Some(error) = reply.get("error") {
                 return Err(RpcError::from_rpc(method, thread, error));
             }
-            return Ok(reply.get("result").cloned().unwrap_or(Value::Null));
+            return reply
+                .get("result")
+                .cloned()
+                .ok_or_else(|| RpcError::Protocol("missing result".into()));
         }
     }
 
@@ -509,18 +550,22 @@ impl Client {
     where
         F: Fn(&str) -> bool,
     {
+        if thread_id == Some("") || (thread_id.is_none() && cwd.is_none()) {
+            return HookCoverageReport::unknown(expected);
+        }
         let query = async {
-            if let Some(id) = thread_id.filter(|id| !id.is_empty()) {
+            if let Some(id) = thread_id {
                 match self.request("hooks/list", id, json!({"threadId":id})).await {
                     Ok(result) => return Ok((result, true)),
                     Err(RpcError::Rpc { .. } | RpcError::NotLoaded(_)) => {}
                     Err(error) => return Err(error),
                 }
             }
-            let params = cwd
+            let dir = cwd
                 .and_then(Path::to_str)
-                .map_or_else(|| json!({}), |dir| json!({"cwds":[dir]}));
-            self.request("hooks/list", "", params)
+                .filter(|dir| !dir.is_empty())
+                .ok_or_else(|| RpcError::Protocol("hooks/list requires a workspace".into()))?;
+            self.request("hooks/list", "", json!({"cwds":[dir]}))
                 .await
                 .map(|result| (result, false))
         };
@@ -619,7 +664,7 @@ impl Client {
         id: &str,
         review: Option<Review>,
     ) -> Result<Value, RpcError> {
-        if !super::super::valid_session_id(id) {
+        if !super::valid_session_id(id) {
             return Err(RpcError::Protocol(
                 "thread/resume requires a valid thread ID".into(),
             ));
@@ -629,9 +674,7 @@ impl Client {
             review.apply(&mut params);
         }
         let result = self.request("thread/resume", id, params).await?;
-        if result.get("thread").is_some()
-            && result.pointer("/thread/id").and_then(Value::as_str) != Some(id)
-        {
+        if result.pointer("/thread/id").and_then(Value::as_str) != Some(id) {
             return Err(RpcError::Protocol(
                 "thread/resume returned a mismatched thread ID".into(),
             ));
@@ -761,10 +804,11 @@ impl Client {
                 json!({"threadId": thread, "input": [{"type": "text", "text": text}]}),
             )
             .await?;
-        Ok(r.pointer("/turn/id")
+        r.pointer("/turn/id")
             .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string())
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| RpcError::Protocol("turn/start returned no turn ID".into()))
     }
 
     pub async fn turn_steer(
@@ -784,10 +828,13 @@ impl Client {
                 }),
             )
             .await?;
-        Ok(r.get("turnId")
-            .and_then(Value::as_str)
-            .unwrap_or(turn)
-            .to_string())
+        [r.get("turnId"), r.pointer("/turn/id")]
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .find(|id| !id.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| RpcError::Protocol("turn/steer returned no turn ID".into()))
     }
 }
 
@@ -970,14 +1017,14 @@ mod tests {
         let (mut client, _stream) = peer(&[&reply]).await;
         assert_eq!(
             client
-                .check_hook_coverage(None, None, &expected)
+                .check_hook_coverage(None, Some(Path::new("/work")), &expected)
                 .await
                 .overall,
             Verified
         );
         let (mut client, _stream) = peer(&[&reply]).await;
         let report = client
-            .check_hook_coverage_with_owner(None, None, &expected, owned)
+            .check_hook_coverage_with_owner(None, Some(Path::new("/work")), &expected, owned)
             .await;
         assert_eq!(report.overall, Unknown);
         assert_eq!(
@@ -1030,6 +1077,50 @@ mod tests {
         assert!(client.resume_thread("t", None).await.is_ok());
     }
 
+    #[tokio::test]
+    async fn missing_result_or_identity_is_not_success() {
+        let (mut client, _stream) = peer(&[r#"{"id":1}"#]).await;
+        assert!(
+            matches!(client.archive_thread("t").await, Err(RpcError::Protocol(msg)) if msg == "missing result")
+        );
+        for result in [
+            Value::Null,
+            json!({}),
+            json!({"turnId":"","turn":{"id":""}}),
+            json!({"turnId":1,"turn":{"id":1}}),
+        ] {
+            let reply = json!({"id":1,"result":result}).to_string();
+            let (mut client, _stream) = peer(&[&reply]).await;
+            assert!(matches!(
+                client.resume_thread("t", None).await,
+                Err(RpcError::Protocol(_))
+            ));
+            let (mut client, _stream) = peer(&[&reply]).await;
+            assert!(matches!(
+                client.turn_start("t", "hi").await,
+                Err(RpcError::Protocol(_))
+            ));
+            let (mut client, _stream) = peer(&[&reply]).await;
+            assert!(matches!(
+                client.turn_steer("t", "old", "hi").await,
+                Err(RpcError::Protocol(_))
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn turn_ids_come_from_the_peer() {
+        let (mut client, _stream) = peer(&[
+            r#"{"id":1,"result":{"turn":{"id":"a"}}}"#,
+            r#"{"id":2,"result":{"turnId":"b"}}"#,
+            r#"{"id":3,"result":{"turn":{"id":"c"}}}"#,
+        ])
+        .await;
+        assert_eq!(client.turn_start("t", "hi").await.unwrap(), "a");
+        assert_eq!(client.turn_steer("t", "a", "hi").await.unwrap(), "b");
+        assert_eq!(client.turn_steer("t", "b", "hi").await.unwrap(), "c");
+    }
+
     async fn params(peer: &mut DuplexStream) -> Value {
         assert_eq!(peer.read_u8().await.unwrap(), 0x81);
         let len = peer.read_u8().await.unwrap() & 0x7f;
@@ -1057,11 +1148,39 @@ mod tests {
             let (mut client, _peer) = peer(&replies).await;
             assert_eq!(
                 client
-                    .check_hook_coverage(None, None, &expected)
+                    .check_hook_coverage(None, Some(Path::new("/work")), &expected)
                     .await
                     .overall,
                 Unknown
             );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn never_query_unscoped_hooks() {
+        let (expected, mut list) = fixture([SessionFlags; 3]);
+        list["data"][0]["cwd"] = "/other".into();
+        let reply = json!({"id":2,"result":list}).to_string();
+        for error in [
+            r#"{"id":1,"error":{"code":-32602}}"#,
+            r#"{"id":1,"error":{"message":"thread not found"}}"#,
+        ] {
+            let (mut client, _stream) = peer(&[error, &reply]).await;
+            for (id, cwd) in [(None, None), (Some(""), Some(Path::new("/work")))] {
+                assert_eq!(
+                    client.check_hook_coverage(id, cwd, &expected).await.overall,
+                    Unknown
+                );
+                assert_eq!(client.next_id, 1);
+            }
+            assert_eq!(
+                client
+                    .check_hook_coverage(Some("missing"), None, &expected)
+                    .await
+                    .overall,
+                Unknown
+            );
+            assert_eq!(client.next_id, 2);
         }
     }
 
@@ -1188,6 +1307,21 @@ mod tests {
             invalid["data"][0]["hooks"][0][field] = value;
             assert_ne!(coverage(&expected, &invalid), Verified, "{field}");
         }
+    }
+
+    #[test]
+    fn short_peer_values_are_never_formatted() {
+        let token = "tok-short";
+        let err = RpcError::from_rpc(
+            "thread/read",
+            token,
+            &json!({"message":"thread not loaded"}),
+        );
+        assert!(matches!(&err, RpcError::NotLoaded(id) if id == token));
+        let state = ThreadState::parse(&json!({"type":token}));
+        let active = ThreadState::parse(&json!({"type":"active","activeFlags":[token]}));
+        let model = CodexModel::from_row(&json!({"id":token, "supportedReasoningEfforts":[{"reasoningEffort":token}],"serviceTiers":[{"id":token}]})).unwrap();
+        assert!(!format!("{err} {err:?} {state:?} {active:?} {model:?}").contains(token));
     }
 
     #[tokio::test]

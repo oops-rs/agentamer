@@ -10,28 +10,15 @@ pub enum Start<'a> {
 }
 
 /// Trust only the selected workspace for this process. The caller owns
-/// and removes the private session directory.
+/// and removes the private session directory. Both paths must be absolute.
+/// Omit permissions to preserve the user's allow, ask and deny rules.
 pub fn session(cmd: Launch, cwd: &Path, dir: &Path, start: Start<'_>) -> std::io::Result<Launch> {
-    session_with_grants(cmd, cwd, dir, start, &[])
-}
-
-/// Add caller-selected permission rules to this session only.
-pub fn session_with_grants(
-    cmd: Launch,
-    cwd: &Path,
-    dir: &Path,
-    start: Start<'_>,
-    allow: &[&str],
-) -> std::io::Result<Launch> {
-    let mut permissions = serde_json::Map::new();
-    if !allow.is_empty() {
-        permissions.insert("allow".into(), serde_json::json!(allow));
-    }
-    session_with_permissions(cmd, cwd, dir, start, permissions)
+    session_with_permissions(cmd, cwd, dir, start, serde_json::Map::new())
 }
 
 /// Supply the complete permissions field. agy's session settings can
 /// replace that field wholesale, including the caller's deny rules.
+/// An empty map omits the field. Both paths must be absolute.
 pub fn session_with_permissions(
     cmd: Launch,
     cwd: &Path,
@@ -39,6 +26,12 @@ pub fn session_with_permissions(
     start: Start<'_>,
     permissions: serde_json::Map<String, serde_json::Value>,
 ) -> std::io::Result<Launch> {
+    if !dir.is_absolute() || !cwd.is_absolute() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Antigravity settings and workspace paths must be absolute",
+        ));
+    }
     let command = match start {
         Start::Resume(id) if !valid_id(id) => {
             return Err(std::io::Error::new(
@@ -73,14 +66,7 @@ pub fn add_directory(cmd: Launch, scope: &Path) -> std::io::Result<Launch> {
 }
 
 pub fn valid_id(id: &str) -> bool {
-    id.len() == 36
-        && id.bytes().enumerate().all(|(i, b)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                b == b'-'
-            } else {
-                b.is_ascii_hexdigit()
-            }
-        })
+    super::valid_uuid(id)
 }
 
 /// Expected local conversation store path under an explicit home directory.
@@ -195,6 +181,48 @@ pub fn is_open(home: &Path, conversation: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relative_paths_fail_before_settings() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let relative = Path::new("relative");
+        for (cwd, settings) in [(dir.path(), relative), (relative, dir.path())] {
+            let result = session(
+                Launch::new("fixture"),
+                cwd,
+                settings,
+                Start::Prompt("start"),
+            );
+            assert!(matches!(result, Err(e) if e.kind() == std::io::ErrorKind::InvalidInput));
+        }
+        assert_eq!(dir.path().read_dir()?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn omit_permissions_or_supply_the_entire_map() -> std::io::Result<()> {
+        let rules = serde_json::json!({"allow":["a"],"ask":["b"],"deny":["c"]});
+        for expected in [None, Some(&rules)] {
+            let dir = tempfile::tempdir()?;
+            let cmd = Launch::new("fixture");
+            let start = Start::Prompt("start");
+            if let Some(map) = expected {
+                let _launch = session_with_permissions(
+                    cmd,
+                    dir.path(),
+                    dir.path(),
+                    start,
+                    map.as_object().unwrap().clone(),
+                )?;
+            } else {
+                let _launch = session(cmd, dir.path(), dir.path(), start)?;
+            }
+            let settings: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(dir.path().join("agy-settings.json"))?)?;
+            assert_eq!(settings.get("permissions"), expected);
+        }
+        Ok(())
+    }
 
     #[test]
     fn invalid_resume_creates_no_settings() -> std::io::Result<()> {

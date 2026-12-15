@@ -270,7 +270,7 @@ impl Vt {
             self.column = None;
             return;
         }
-        if column + width > cols {
+        if width > cols.saturating_sub(column) {
             // Autowrap off: the character takes the last column instead.
             self.flush();
             let to = cols.saturating_sub(width) + 1;
@@ -342,7 +342,7 @@ impl Vt {
                     column = if last == b'Z' {
                         column.saturating_sub(1) / TAB * TAB
                     } else {
-                        ((column / TAB + 1) * TAB).min(cols - 1)
+                        column.saturating_add(TAB - column % TAB).min(cols - 1)
                     };
                 }
                 self.out
@@ -379,6 +379,18 @@ mod tests {
     fn rows(vt: &Vt) -> Vec<String> {
         let cols = vt.screen().size().1.get();
         vt.screen().rows(0, cols).collect()
+    }
+
+    #[test]
+    fn tab_at_maximum_width_clamps_to_the_last_column() {
+        let screen = crate::terminal::screen::Screen::new(1, u16::MAX);
+        screen.output(b"\x1b[65535G\x1b[I");
+        assert_eq!(
+            screen.join().0.screen().cursor_position(),
+            (0, u16::MAX - 1)
+        );
+        screen.output(b"\x1b[?7lxy");
+        assert_eq!(screen.rows()[0].chars().last(), Some('y'));
     }
 
     #[test]

@@ -5,6 +5,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use std::{
+    io,
     net::{Ipv4Addr, SocketAddrV4},
     path::{Path, PathBuf},
     process::Stdio,
@@ -51,7 +52,7 @@ pub fn background_command(program: &Path) -> Command {
     let mut cmd = Command::new(program);
     #[cfg(windows)]
     {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
@@ -99,39 +100,106 @@ fn push_unique(keys: &mut Vec<String>, candidate: PathBuf) {
     }
 }
 
-/// Deduplicated workspace keys to mark trusted in Codex's `-c projects={...}`
-/// override: canonical cwd, raw cwd (if different), and canonical git repo root
-/// (if different).
-pub fn codex_trust_keys(cwd: &Path) -> Vec<String> {
-    let canonical_cwd = canonical_plain_path(cwd);
-    let mut keys = Vec::with_capacity(3);
-    push_unique(&mut keys, canonical_cwd.clone());
-    push_unique(&mut keys, cwd.to_path_buf());
-    if let Some(git_root) = canonical_cwd
-        .ancestors()
-        .find(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())
-    {
-        push_unique(&mut keys, canonical_plain_path(git_root));
+// Trust overrides can be prepared on a different platform. Never resolve a
+// foreign absolute path relative to the current process working directory.
+fn absolute_workspace(path: &Path) -> bool {
+    if path.is_absolute() {
+        return true;
     }
-    keys
+    let plain = strip_verbatim_path(path);
+    let Some(text) = plain.to_str() else {
+        return false;
+    };
+    if let Some(unc) = text.strip_prefix(r"\\") {
+        let mut parts = unc.split(['\\', '/']);
+        return parts
+            .next()
+            .is_some_and(|part| !part.is_empty() && part != ".")
+            && parts.next().is_some_and(|part| !part.is_empty());
+    }
+    text.starts_with('/')
+        || matches!(text.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic())
+}
+
+fn workspace_path(cwd: &Path) -> io::Result<PathBuf> {
+    if !absolute_workspace(cwd) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Codex workspace must be absolute",
+        ));
+    }
+    Ok(if cwd.is_absolute() {
+        canonical_plain_path(cwd)
+    } else {
+        strip_verbatim_path(cwd)
+    })
+}
+
+fn workspace_keys(cwd: &Path, include_root: bool) -> io::Result<Vec<String>> {
+    let canonical = workspace_path(cwd)?;
+    let mut keys = Vec::with_capacity(3);
+    push_unique(&mut keys, canonical.clone());
+    push_unique(&mut keys, strip_verbatim_path(cwd));
+    if keys.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "non-UTF-8 Codex workspace",
+        ));
+    }
+    if include_root
+        && canonical.is_absolute()
+        && let Some(root) = canonical
+            .ancestors()
+            .find(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())
+    {
+        push_unique(&mut keys, canonical_plain_path(root));
+    }
+    Ok(keys)
+}
+
+/// Only the canonical and raw plain paths for the approved absolute cwd.
+pub fn codex_cwd_trust_keys(cwd: &Path) -> io::Result<Vec<String>> {
+    workspace_keys(cwd, false)
+}
+
+/// Trust cwd and its enclosing Git root. Use only after approving the
+/// repository root. Relative workspaces return no keys.
+pub fn codex_trust_keys(cwd: &Path) -> Vec<String> {
+    workspace_keys(cwd, true).unwrap_or_default()
+}
+
+/// Trust cwd and the enclosing Git root only when both are approved.
+/// Relative workspaces produce an empty projects table.
+pub fn projects_trust_override(cwd: &Path) -> String {
+    projects_trust_override_for_keys(&codex_trust_keys(cwd))
 }
 
 /// Build a single TOML inline-table `-c` override (`projects={...}`) for
 /// `codex app-server`. Using one inline-table flag avoids Codex's naive `.`
 /// key splitting (which breaks paths containing `.agentamer`) and avoids
 /// overwriting earlier `-c projects=...` flags.
-pub fn projects_trust_override(cwd: &Path) -> String {
-    let entries: Vec<String> = codex_trust_keys(cwd)
-        .into_iter()
+pub fn projects_trust_override_for_keys(keys: &[String]) -> String {
+    let entries: Vec<String> = keys
+        .iter()
         .map(|key| {
-            let escaped = toml::Value::String(key).to_string();
+            let escaped = toml::Value::String(key.clone()).to_string();
             format!(r#"{escaped}={{trust_level="trusted"}}"#)
         })
         .collect();
     format!("projects={{{}}}", entries.join(","))
 }
 
-fn app_server_args(digest: &str, cwd: &Path) -> Vec<String> {
+fn checked_trust_override(keys: &[String]) -> io::Result<String> {
+    if keys.is_empty() || keys.iter().any(|key| !absolute_workspace(Path::new(key))) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Codex requires absolute trust keys",
+        ));
+    }
+    Ok(projects_trust_override_for_keys(keys))
+}
+
+fn app_server_args(digest: &str, trust: String) -> Vec<String> {
     vec![
         "app-server".to_owned(),
         "--listen".to_owned(),
@@ -141,31 +209,94 @@ fn app_server_args(digest: &str, cwd: &Path) -> Vec<String> {
         "--ws-token-sha256".to_owned(),
         digest.to_owned(),
         "-c".to_owned(),
-        projects_trust_override(cwd),
+        trust,
     ]
 }
 
+fn server_command(
+    program: &Path,
+    cwd: &Path,
+    digest: &str,
+    config: &SessionConfig,
+) -> io::Result<Command> {
+    if !cwd.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "app-server requires a native absolute workspace",
+        ));
+    }
+    let trust = match &config.trust_keys {
+        Some(keys) => checked_trust_override(keys)?,
+        None => projects_trust_override_for_keys(&workspace_keys(cwd, config.trust_git_root)?),
+    };
+    let mut cmd = background_command(program);
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+    }
+    config.apply_env(&mut cmd);
+    cmd.args(app_server_args(digest, trust))
+        .args(
+            config
+                .overrides()
+                .flat_map(|value| ["-c".to_owned(), value]),
+        )
+        .current_dir(canonical_plain_path(cwd));
+    Ok(cmd)
+}
+
+fn valid_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
 /// Connect the TUI to a preselected app-server thread. Token material
-/// travels only in the named environment variable.
+/// travels only in the named environment variable. Trust only cwd by default.
 pub fn resume(
     cmd: Launch,
     cwd: &Path,
     remote: &str,
     id: &str,
     auth: Option<(&str, &str)>,
-) -> Launch {
+) -> io::Result<Launch> {
+    resume_with_trust(cmd, cwd, remote, id, auth, &codex_cwd_trust_keys(cwd)?)
+}
+
+/// Connect using a nonempty list of explicitly approved absolute project keys.
+pub fn resume_with_trust(
+    cmd: Launch,
+    cwd: &Path,
+    remote: &str,
+    id: &str,
+    auth: Option<(&str, &str)>,
+    trust_keys: &[String],
+) -> io::Result<Launch> {
+    if !valid_session_id(id) || remote.trim().is_empty() || remote.chars().any(char::is_control) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid Codex session ID or remote",
+        ));
+    }
+    let cwd = workspace_path(cwd)?;
+    let trust = checked_trust_override(trust_keys)?;
     let cmd = cmd.args(["resume", "--remote", remote]);
     let cmd = match auth {
         Some((name, token)) => cmd.args(["--remote-auth-token-env", name]).env(name, token),
         None => cmd,
     };
-    cmd.args(["-c", "check_for_update_on_startup=false"])
+    Ok(cmd
+        .args(["-c", "check_for_update_on_startup=false"])
         .arg("-c")
-        .arg(projects_trust_override(cwd))
+        .arg(trust)
         .arg("--cd")
-        .arg(canonical_plain_path(cwd))
+        .arg(cwd)
         .arg("--")
-        .arg(id)
+        .arg(id))
 }
 
 /// An authenticated, dedicated app-server. Keep the handle alive until
@@ -196,15 +327,7 @@ impl Server {
         config: &SessionConfig,
     ) -> Result<Self> {
         let program = native_program(program.to_path_buf());
-        let launch_cwd = canonical_plain_path(cwd);
-        let mut backend = background_command(&program)
-            .args(app_server_args(digest, cwd))
-            .args(
-                config
-                    .overrides()
-                    .flat_map(|value| ["-c".to_owned(), value]),
-            )
-            .current_dir(&launch_cwd)
+        let mut backend = server_command(&program, cwd, digest, config)?
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -215,7 +338,7 @@ impl Server {
         #[cfg(windows)]
         let _backend_job = {
             let job = crate::win::JobObject::create(true)?;
-            job.assign_pid(backend_pid)?;
+            job.admit_suspended(backend_pid)?;
             job
         };
         let owner = BoundProcess::capture(inspect(backend_pid)?.identity)?;
@@ -299,6 +422,149 @@ mod tests {
     }
 
     #[test]
+    fn invalid_resume_inputs_fail_before_launch() {
+        let cmd = || Launch::new("fixture");
+        let remote = "ws://localhost";
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let invalid = |result| {
+            assert!(matches!(result, Err(e) if io::Error::kind(&e) == io::ErrorKind::InvalidInput))
+        };
+        for id in [
+            "",
+            "not an id",
+            "-flag",
+            "a.b",
+            "/tmp/x",
+            "é",
+            &"x".repeat(129),
+        ] {
+            invalid(resume(cmd(), cwd, remote, id, None));
+        }
+        assert!(resume(cmd(), cwd, remote, &"a".repeat(128), None).is_ok());
+        for url in ["", " ", "ws://host\n", "ws://\0"] {
+            invalid(resume(cmd(), cwd, url, "t", None));
+        }
+        for relative in ["work", "", "../work", "C:work"] {
+            let path = Path::new(relative);
+            assert!(codex_trust_keys(path).is_empty());
+            assert!(codex_cwd_trust_keys(path).is_err());
+            invalid(resume(cmd(), path, remote, "t", None));
+            invalid(resume_with_trust(
+                cmd(),
+                path,
+                remote,
+                "t",
+                None,
+                &codex_cwd_trust_keys(cwd).unwrap(),
+            ));
+        }
+        invalid(resume_with_trust(cmd(), cwd, remote, "t", None, &[]));
+        invalid(resume_with_trust(
+            cmd(),
+            cwd,
+            remote,
+            "t",
+            None,
+            &["work".into()],
+        ));
+        for path in [
+            r"C:\work",
+            r"\\?\C:\Users\alice\.agentamer",
+            r"\\server\share\work",
+            r"\\?\UNC\server\share\work",
+        ] {
+            assert!(resume(cmd(), Path::new(path), remote, "a_b-1", None).is_ok());
+        }
+    }
+
+    #[test]
+    fn server_environment_changes_are_ordered_and_private() {
+        use std::ffi::OsStr;
+        let mut config = SessionConfig::default();
+        config
+            .env("DROP_ME", "old")
+            .env_remove("DROP_ME")
+            .env_remove("KEEP_ME")
+            .env("KEEP_ME", "tok-short");
+        let cwd = tempfile::tempdir().unwrap();
+        let cmd = server_command(Path::new("fixture"), cwd.path(), "digest", &config).unwrap();
+        let cmd = cmd.as_std();
+        assert!(cmd.get_envs().any(|(k, v)| k == "DROP_ME" && v.is_none()));
+        assert!(
+            cmd.get_envs()
+                .any(|(k, v)| k == "KEEP_ME" && v == Some(OsStr::new("tok-short")))
+        );
+        assert!(
+            !cmd.get_args()
+                .any(|arg| arg.to_string_lossy().contains("tok-short"))
+        );
+    }
+
+    #[test]
+    fn only_explicit_approval_expands_server_and_tui_trust() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = canonical_plain_path(dir.path());
+        std::fs::create_dir(root.join(".git"))?;
+        let cwd = root.join("nested");
+        std::fs::create_dir(&cwd)?;
+        let local = codex_cwd_trust_keys(&cwd)?;
+        assert_eq!(local, [cwd.to_str().unwrap()]);
+        let server_trust = |config: &SessionConfig| -> io::Result<String> {
+            let cmd = server_command(Path::new("fixture"), &cwd, "digest", config)?;
+            Ok(cmd
+                .as_std()
+                .get_args()
+                .find_map(|arg| arg.to_str().filter(|s| s.starts_with("projects=")))
+                .unwrap()
+                .to_owned())
+        };
+        let mut config = SessionConfig::default();
+        assert_eq!(
+            server_trust(&config)?,
+            projects_trust_override_for_keys(&local)
+        );
+        assert_eq!(
+            server_trust(config.trust_git_root(true))?,
+            projects_trust_override(&cwd)
+        );
+        let pinned = codex_cwd_trust_keys(&root)?;
+        assert_eq!(
+            server_trust(config.trust_keys(pinned.clone()))?,
+            projects_trust_override_for_keys(&pinned)
+        );
+        assert!(server_trust(config.trust_keys(vec![])).is_err());
+
+        #[cfg(feature = "test-support")]
+        for (launch, keys) in [
+            (
+                resume(Launch::new("fixture"), &cwd, "ws://host", "t", None)?,
+                &local,
+            ),
+            (
+                resume_with_trust(
+                    Launch::new("fixture"),
+                    &cwd,
+                    "ws://host",
+                    "t",
+                    None,
+                    &pinned,
+                )?,
+                &pinned,
+            ),
+        ] {
+            let expected = projects_trust_override_for_keys(keys);
+            assert!(
+                launch
+                    .arguments()
+                    .iter()
+                    .any(|arg| arg == expected.as_str())
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn trust_override_round_trips_dots_spaces_quotes_and_windows_verbatim_paths() {
         for (input, expected_clean) in [
             (r"/work/.agentamer/sub dir", r"/work/.agentamer/sub dir"),
@@ -322,7 +588,7 @@ mod tests {
                 Some("trusted")
             );
             assert_eq!(
-                app_server_args("deadbeef", Path::new(input))
+                app_server_args("deadbeef", override_arg)
                     .iter()
                     .filter(|arg| arg.as_str() == "-c")
                     .count(),

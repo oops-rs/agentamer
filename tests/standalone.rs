@@ -102,9 +102,10 @@ fn overlays_are_local_and_do_not_replace_existing_files() {
     let a = tempfile::tempdir().unwrap();
     let b = tempfile::tempdir().unwrap();
     let cmd = || Launch::new("fixture");
-    let _new = claude::session(cmd(), "id", false, a.path(), "hook-a").unwrap();
-    let _resume = claude::session(cmd(), "id", true, b.path(), "hook-b").unwrap();
-    assert!(claude::session(cmd(), "other", true, a.path(), "replacement").is_err());
+    let id = "00000000-0000-4000-8000-000000000001";
+    let _new = claude::session(cmd(), id, false, a.path(), "hook-a").unwrap();
+    let _resume = claude::session(cmd(), id, true, b.path(), "hook-b").unwrap();
+    assert!(claude::session(cmd(), id, true, a.path(), "replacement").is_err());
     for (dir, hook) in [(a.path(), "hook-a"), (b.path(), "hook-b")] {
         let data = std::fs::read_to_string(dir.join("approval-hooks.json")).unwrap();
         assert_eq!(data.matches(hook).count(), 4);

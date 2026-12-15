@@ -4,6 +4,7 @@ use crate::harness::StdioServer;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use std::ffi::{OsStr, OsString};
 
 #[cfg(windows)]
 const FLAGS_PATH: &str = r"C:\<session-flags>\config.toml";
@@ -59,10 +60,56 @@ pub struct SessionConfig {
     hooks: toml::Table,
     servers: toml::Table,
     states: toml::Table,
+    pub(super) trust_git_root: bool,
+    pub(super) trust_keys: Option<Vec<String>>,
+    environment: Vec<(OsString, Option<OsString>)>,
 }
 
 impl SessionConfig {
+    /// Also trust the enclosing Git root. Enable only with repository approval.
+    /// Defaults to false. An explicit list of trust keys takes precedence.
+    pub fn trust_git_root(&mut self, enable: bool) -> &mut Self {
+        self.trust_git_root = enable;
+        self
+    }
+
+    /// Pin exactly the approved absolute paths. An empty list fails at startup.
+    pub fn trust_keys(&mut self, keys: Vec<String>) -> &mut Self {
+        self.trust_keys = Some(keys);
+        self
+    }
+
+    /// Set an app-server environment variable without adding it to argv.
+    pub fn env(&mut self, key: impl AsRef<OsStr>, val: impl AsRef<OsStr>) -> &mut Self {
+        self.environment
+            .push((key.as_ref().to_owned(), Some(val.as_ref().to_owned())));
+        self
+    }
+
+    /// Remove an app-server variable, including an inherited value.
+    pub fn env_remove(&mut self, key: impl AsRef<OsStr>) -> &mut Self {
+        self.environment.push((key.as_ref().to_owned(), None));
+        self
+    }
+
+    pub(super) fn apply_env(&self, cmd: &mut tokio::process::Command) {
+        for (key, val) in &self.environment {
+            match val {
+                Some(value) => cmd.env(key, value),
+                None => cmd.env_remove(key),
+            };
+        }
+    }
+
+    /// Add a stdio server. Codex puts server environment overrides in
+    /// process argv via -c. Never include secrets here.
     pub fn stdio(&mut self, server: StdioServer<'_>, approval: &str) {
+        self.add_stdio_server(server, approval);
+    }
+
+    /// Codex serializes server environment overrides into process argv
+    /// via -c. Never put secrets in these overrides.
+    pub fn add_stdio_server(&mut self, server: StdioServer<'_>, approval: &str) {
         let mut entry = toml::toml! {
             command = (server.command)
             default_tools_approval_mode = (approval)

@@ -44,6 +44,12 @@ pub struct SessionConfig<'a> {
     pub server: Option<super::StdioServer<'a>>,
 }
 
+/// Accept a hyphenated UUID with exactly 32 ASCII hexadecimal digits.
+pub fn valid_id(id: &str) -> bool {
+    super::valid_uuid(id)
+}
+
+/// Select a UUID and write overlays inside an absolute private directory.
 pub fn session_with_config(
     cmd: Launch,
     id: &str,
@@ -51,10 +57,16 @@ pub fn session_with_config(
     dir: &Path,
     config: SessionConfig<'_>,
 ) -> std::io::Result<Launch> {
-    if !super::valid_session_id(id) {
+    if !valid_id(id) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "invalid Claude session ID",
+            "Claude session selection requires a valid UUID",
+        ));
+    }
+    if !dir.is_absolute() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Claude settings directory must be absolute",
         ));
     }
     let settings = dir.join("approval-hooks.json");
@@ -171,10 +183,12 @@ pub fn approval_signal(hook: &Value) -> Option<ClaudeApprovalSignal> {
             .then_some(ClaudeApprovalSignal::Pending);
     }
     let tool = hook.get("tool_name")?.as_str()?;
-    let input = hook.get("tool_input")?;
+    let mut input = hook.get("tool_input")?.clone();
+    // Downstream crates can enable serde_json/preserve_order.
+    input.sort_all_objects();
     let fingerprint = format!(
         "{:x}",
-        Sha256::digest(serde_json::to_vec(&(tool, input)).ok()?)
+        Sha256::digest(serde_json::to_vec(&(tool, &input)).ok()?)
     );
     match event {
         "PermissionRequest" => {
@@ -218,12 +232,52 @@ mod tests {
     #[test]
     fn invalid_session_creates_no_overlay() -> std::io::Result<()> {
         let dir = tempfile::tempdir()?;
-        for id in ["", " ", " id", "id ", "a\nb"] {
+        for id in [
+            "",
+            " ",
+            " id",
+            "id ",
+            "a\nb",
+            "not an id",
+            "/tmp/x.jsonl",
+            "id",
+            "00000000-0000-4000-8000-00000000000g",
+            "000000000000-4000-8000-00000000-0001",
+        ] {
             let result = session(Launch::new("fixture"), id, true, dir.path(), "hook");
             assert!(matches!(result, Err(e) if e.kind() == std::io::ErrorKind::InvalidInput));
         }
-        assert!(!dir.path().join("approval-hooks.json").exists());
+        let id = "00000000-0000-4000-8000-00000000000A";
+        assert!(valid_id(id));
+        let result = session(
+            Launch::new("fixture"),
+            id,
+            false,
+            Path::new("relative"),
+            "hook",
+        );
+        assert!(matches!(result, Err(e) if e.kind() == std::io::ErrorKind::InvalidInput));
+        assert_eq!(dir.path().read_dir()?.count(), 0);
         Ok(())
+    }
+
+    #[test]
+    fn fingerprint_ignores_object_order_inside_arrays() {
+        let signal = |input| {
+            approval_signal(&serde_json::json!({
+                "hook_event_name":"PostToolUse", "tool_name":"shell", "tool_input":input
+            }))
+            .unwrap()
+        };
+        let first = signal(serde_json::json!({"z":[{"b":1,"a":2}], "a":3}));
+        assert_eq!(
+            first,
+            signal(serde_json::json!({"a":3,"z":[{"a":2,"b":1}]}))
+        );
+        assert_ne!(
+            first,
+            signal(serde_json::json!({"a":3,"z":[{"a":1,"b":2}]}))
+        );
     }
 
     #[test]

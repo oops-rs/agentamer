@@ -12,6 +12,7 @@ cargo test --locked
 cargo test --locked --all-features
 cargo test --locked --no-default-features --features process --lib
 cargo test --locked --doc
+cargo test --locked --no-default-features --features claude,serde_json/preserve_order --lib fingerprint_ignores
 cargo run --locked --example pty_session
 cargo run --locked --example harness_config
 ```
@@ -21,7 +22,8 @@ The Clippy configuration permits unwraps in test code. Production code
 retains the manifest warnings. The test harness needs permission to inspect
 its children, allocate pseudoterminals and bind local Unix sockets on Unix.
 The private-parent fixture uses copies of the test executable so other tests
-cannot change its expected child count.
+cannot change its expected child count. Linux also holds an exited child
+unreaped with `waitid(WNOWAIT)` while checking process and child evidence.
 
 ## Portable and installed-runtime checks
 
@@ -65,10 +67,11 @@ cargo package --locked
 ./scripts/test-package-consumer.sh
 ```
 
-The script runs offline. It packages the clean checkout, unpacks the archive
+The script runs offline and requires Python 3. It packages the clean checkout, unpacks the archive
 outside the repository and creates an independent Cargo workspace. Set
-`TMPDIR` outside the checkout. The script checks the normal and build
-dependency tree for the original workspace prefix, compiles without defaults,
+`TMPDIR` outside the checkout. The script rejects `senate*` packages across all
+target platforms and uses Cargo metadata to reject local dependencies
+outside the consumer and the unpacked crate. It compiles without defaults,
 tests the process-only binding and runs the packaged `standalone` tests with
 `runtime`. It builds and executes the PTY example as the consumer binary,
 printing its stripped size before cleanup. Compare sizes on the same target

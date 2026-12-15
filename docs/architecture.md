@@ -12,7 +12,12 @@ intact so the later changes can be measured separately.
 - `pty` owns terminal and child resources. `terminal` adds screen state,
   viewer synchronization, input encoding and prompt observations. Terminal
   marker files contain only numeric fields so the terminal slice needs no
-  runtime JSON dependency.
+  runtime JSON dependency. `Mirror::screen` and `scroll::move_by` intentionally
+  expose `vt100::Screen` so hosts can inspect cells and manipulate scrollback
+  without copying a second screen model. The vt100 type is part of the public
+  API and incompatible changes require a compatibility review.
+  Prompt markers use exclusive staging and rename within an absolute,
+  caller-owned private directory.
 - `harness` prepares native launches. Each adapter depends on `pty`. A
   shared internal `Scheme` keeps harness color defaults independent of
   terminal emulation. Codex adds a local server and RPC client. Claude
@@ -42,12 +47,21 @@ It owns persistent storage and event logs, working memory, checkpoints,
 semantic retrieval, hibernation policy, cross-harness handoffs, governance and
 authorization. Code that injects context must decide what is safe to disclose.
 
-A failed resume does not trigger a fresh launch. Claude validates the session
-ID and agy validates the resume UUID before writing settings. Codex
-`Client::resume_thread` rejects blank, padded or control-containing IDs and
-checks the ID inside any returned `thread`. A response omitting the entire
-thread carries no identity proof. The host must verify native readiness and
-identity before continuing, including when using the lower-level TUI builder.
+A failed resume does not trigger a fresh launch. Claude and agy validate
+hyphenated UUIDs before writing settings. Codex TUI and RPC resume IDs
+contain 1–128 ASCII letters, digits, underscores or hyphens and cannot
+start with a hyphen. A successful RPC requires a result. Thread resume
+requires the exact requested `thread.id`, and turn start and steer require
+a nonempty turn ID from the peer. The host must still verify native
+readiness and identity when using the TUI builder.
+
+Codex trusts the canonical and raw plain paths for the selected workspace
+by default. `codex_trust_keys` and `projects_trust_override` also include
+the nearest enclosing Git root and require prior repository approval.
+Explicit trust keys take precedence over the server's root discovery setting.
+Hook discovery requires a thread or workspace. If a thread query fails with
+an RPC error, the only fallback is the supplied UTF-8 workspace. Treat
+unknown and future coverage states conservatively.
 
 ## Runtime evidence
 
@@ -58,7 +72,7 @@ identity before continuing, including when using the lower-level TUI builder.
 | Turn started | A native turn ID or a working report records activity. |
 | Turn completed | `Program::Done` can mean OSC 7501 completion or OSC 133 command completion. Check the native result separately. |
 | Process exited | `wait` gives the exit status. A lost binding alone gives no exit code. |
-| Tool execution result | Claude `Finished` includes a fingerprint and failure and interruption flags. Missing legacy flags default to false. |
+| Tool execution result | Claude `Finished` includes a fingerprint over the tool name and recursively key-sorted JSON input, plus failure and interruption flags. Missing legacy flags default to false. |
 | Approval requested | A Claude request, pending notice or screen prompt may require input. Screen detection is heuristic. |
 | Approval resolved | Correlate a native decision or application receipt with the pending request. A disappearing prompt cannot prove permission was granted. |
 
@@ -85,11 +99,14 @@ an unreaped child attempts group cleanup and Tokio kill-on-drop. Processes
 that escaped the group may survive. Windows uses a job object and a wait
 thread. Explicitly await shutdown for a confirmed result. A normal `wait`
 only reports the leader's exit. Codex `Server` owns its own kill-on-drop
-child and, on Windows, a job. Dropping a client connection is separate from
-shutting down that server.
+child and, on Windows, a job. The Windows server starts suspended until
+assigned to the job. Named job creation rejects existing objects. Dropping
+a client connection is separate from shutting down that server.
 
 `children_state` checks identity before and after enumeration. macOS uses
-a dynamically sized libproc buffer. Linux unions per-thread child lists.
+a dynamically sized libproc buffer. Linux treats zombie and dead states as
+exited and unions per-thread child lists only when thread IDs agree before
+and after the scan. Persistent churn fails observation after three attempts.
 Windows excludes children proven older than their recorded parent and keeps
 inaccessible candidates. Treat unknown, unsupported or failed observations as
 insufficient evidence for hibernation. Enumeration races with forks and exits,

@@ -460,9 +460,35 @@ pub fn permission_key(rows: &[String], choice: PermissionChoice) -> Result<char,
 fn write_marker(path: &Path, value: Option<String>) -> std::io::Result<()> {
     match value {
         Some(data) => {
-            let staged = path.with_extension("tmp");
-            std::fs::write(&staged, data)?;
-            std::fs::rename(staged, path)
+            use std::{
+                fs,
+                io::Write,
+                sync::atomic::{AtomicUsize, Ordering},
+            };
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .ok_or(std::io::ErrorKind::InvalidInput)?;
+            let staged = path.with_file_name(format!(
+                ".{name}.tmp.{}.{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let mut options = fs::OpenOptions::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.write(true).create_new(true).open(&staged)?;
+            let written = file.write_all(data.as_bytes());
+            drop(file);
+            written
+                .and_then(|()| fs::rename(&staged, path))
+                .inspect_err(|_| {
+                    let _ = fs::remove_file(&staged);
+                })
         }
         None => match std::fs::remove_file(path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
@@ -473,8 +499,9 @@ fn write_marker(path: &Path, value: Option<String>) -> std::io::Result<()> {
 
 /// Record a choice or a transient API disconnect once the screen is quiet, and
 /// keep each marker while it remains visible. A repaint alone does not settle
-/// a prompt.
+/// a prompt. Supply an absolute path to a private, caller-owned directory.
 pub async fn watch(dir: &Path, screen: &Screen, quiet: Duration) -> anyhow::Result<()> {
+    anyhow::ensure!(dir.is_absolute(), "marker directory must be absolute");
     let marker = dir.join(MARKER);
     let api_drop_marker = dir.join(API_DROP_MARKER);
     let quiet = u64::try_from(quiet.as_nanos()).unwrap_or(u64::MAX);
@@ -557,6 +584,35 @@ pub async fn watch(dir: &Path, screen: &Screen, quiet: Duration) -> anyhow::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn marker_does_not_follow_old_staging_symlink() -> std::io::Result<()> {
+        use std::{
+            fs,
+            os::unix::fs::{PermissionsExt, symlink},
+        };
+        let dir = tempfile::tempdir()?;
+        let target = dir.path().join("unrelated");
+        fs::write(&target, "original")?;
+        symlink(&target, dir.path().join("screen-prompt.tmp"))?;
+        let marker = dir.path().join(MARKER);
+        write_marker(&marker, Some("updated".into()))?;
+        assert_eq!(fs::read_to_string(target)?, "original");
+        assert_eq!(fs::read_to_string(&marker)?, "updated");
+        assert_eq!(fs::metadata(marker)?.permissions().mode() & 0o777, 0o600);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_marker_rename_cleans_up_staging_file() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let marker = dir.path().join(MARKER);
+        std::fs::create_dir(&marker)?;
+        assert!(write_marker(&marker, Some("data".into())).is_err());
+        assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
+        Ok(())
+    }
 
     fn screen(rows: &[&str]) -> Vec<String> {
         let mut screen = vec![String::new(); 24 - rows.len().min(24)];

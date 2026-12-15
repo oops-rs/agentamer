@@ -46,7 +46,7 @@ resizes the PTY and stops the group.
 | Feature | Native interface | What the host supplies |
 | --- | --- | --- |
 | `codex` | Local App Server, thread and turn RPC, session hooks, remote TUI resume | Authenticated stream, review policy, trusted commands |
-| `claude` | Session launch or resume, observer hooks, Unix inbox | Session ID, private settings directory, inbox credentials |
+| `claude` | Session launch or resume, observer hooks, Unix inbox | Session UUID, private settings directory, inbox credentials |
 | `agy` | Antigravity interactive prompt or resume, workspace settings, conversation path | Approved workspace, private settings directory, UUID for resume |
 
 A different interactive executable can use `pty::Launch` directly. For an ACP
@@ -100,6 +100,7 @@ Spawn inside Tokio with I/O and timers enabled. Drain the reader concurrently
 for long sessions. `Tty::drain` maintains the screen and answers terminal
 queries even without a viewer. `Tty::join` returns a mirror, change receiver
 and mode and keyboard preambles. Encode keys using the current cursor mode.
+Give `prompt::watch` an absolute path to a private directory you own.
 
 ```rust
 use agentamer::terminal::keys;
@@ -115,15 +116,22 @@ assert_eq!(input, b"\x1b[B\r");
 ## 8. Runtime Configuration
 
 `harness::command` sets terminal defaults and removes selected inherited
-session markers. Create a fresh private directory for each Claude or agy
-launch. Keep it until exit and remove it on any failure. Configuration files
-are created exclusively. An earlier file can remain if a later write fails.
+session markers. Use absolute paths for workspaces and private settings
+directories. Give each Claude or agy launch a fresh directory. Keep it until
+exit and remove it on any failure. Configuration files are created
+exclusively. An earlier file can remain if a later write fails.
 
-Use `claude::session_with_config` to add lifecycle hooks, a stdio MCP server
-or inbox acceptance. Supply complete permission rules to
-`agy::session_with_permissions` when existing ask and deny rules must survive.
-For Codex, pass `SessionConfig` to `Server::start_with_config`. A hook override
-trusts the exact command supplied.
+- Claude requires a hyphenated UUID for new and resumed sessions.
+  Use `claude::session_with_config` to add lifecycle hooks, a stdio MCP
+  server or inbox acceptance.
+- `agy::session` preserves the user's allow, ask and deny rules.
+  Use `agy::session_with_permissions` only with a complete replacement.
+- Codex `Server::start` and `codex::resume` trust only the selected workspace
+  by default. Handle the `io::Result` from resume. For an approved repository,
+  call `config.trust_git_root(true)` before `Server::start_with_config`.
+  To pin the same approved paths on both sides, pass them to
+  `SessionConfig::trust_keys` and `codex::resume_with_trust`.
+  A hook override trusts the exact command supplied.
 
 ```rust
 use agentamer::harness::codex::SessionConfig;
@@ -146,6 +154,9 @@ platform limits and the scope of local validation.
 - Launches inherit the host environment. Remove secrets and explicitly scope
   profile paths before spawning. A settings overlay alone does not isolate
   a third-party executable from its normal profile.
+- Codex `SessionConfig::env` and `env_remove` configure the app-server process.
+  Stdio MCP server environment overrides appear in process arguments via
+  `-c`, so keep secrets out of those values.
 - Keep tokens out of arguments, MCP overrides, terminal logs and diagnostics.
   `Launch` has no `Debug` implementation. Treat raw replies and approval labels
   as sensitive. Use the WebSocket client only on a trusted local stream.
