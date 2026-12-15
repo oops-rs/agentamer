@@ -1,61 +1,182 @@
-# senate-host
+# Agentamer
 
-Run an executable in a PTY on Unix or a ConPTY on Windows. The library also
-speaks local Codex App Server and Claude inbox protocols and can prepare
-Codex, Claude Code and Antigravity sessions. It has no dependency on any
-other Senate package, database, daemon or installed command.
+## 1. What is Agentamer?
+
+Agentamer is a Rust library for running native coding agents under a host
+application. Launch an executable in a pseudoterminal, supervise its process
+group, maintain a screen without an attached viewer, or use a harness's local
+protocol. You choose the executable, workspace, permissions and persistence.
+
+## 2. Installation
+
+With a local checkout next to your application, add this dependency to
+`Cargo.toml`. Rust 1.95 or later is required.
+
+```toml
+[dependencies]
+agentamer = { path = "../agentamer" }
+tokio = { version = "1", features = ["rt", "macros", "time", "io-util", "net"] }
+```
+
+For synchronous process inspection alone, use
+`agentamer = { path = "../agentamer", default-features = false, features = ["process"] }`.
+Agentamer does not install agent executables.
+
+## 3. Quick Start
+
+Start with a process you already own. This example runs without an agent,
+an account or an async runtime.
 
 ```rust
-use agentamer::pty::Launch;
-use std::path::Path;
+use agentamer::process::{BoundProcess, inspect};
 
-async fn run_once(helper: &Path, work: &Path) -> anyhow::Result<()> {
-    let mut session = Launch::new(helper)
-        .current_dir(work)
-        .env_remove("CLAUDE_CODE_MESSAGING_TOKEN")
-        .spawn(24, 80)?;
+let me = inspect(std::process::id())?;
+let binding = BoundProcess::capture(me.identity)?;
+assert_eq!(binding.liveness(), Some(true));
+println!("{:?}", binding.children_state());
+# Ok::<(), std::io::Error>(())
+```
+
+To try an interactive session, run `cargo run --locked --example pty_session`
+in this checkout. The example launches itself, exchanges a line of text,
+resizes the PTY and stops the group.
+
+## 4. Supported Harnesses
+
+| Feature | Native interface | What the host supplies |
+| --- | --- | --- |
+| `codex` | Local App Server, thread and turn RPC, session hooks, remote TUI resume | Authenticated stream, review policy, trusted commands |
+| `claude` | Session launch or resume, observer hooks, Unix inbox | Session ID, private settings directory, inbox credentials |
+| `agy` | Antigravity interactive prompt or resume, workspace settings, conversation path | Approved workspace, private settings directory, UUID for resume |
+
+A different interactive executable can use `pty::Launch` directly. For an ACP
+client, the caller implements or supplies the protocol client.
+
+## 5. Feature Flags
+
+Disable defaults before selecting a subset. Cargo combines features requested
+by all dependents.
+
+| Feature | Includes |
+| --- | --- |
+| No features | Windows native utilities on Windows only |
+| `process` | Boot identity, ancestry, liveness and child observations |
+| `pty` | `process` plus Tokio PTY or ConPTY sessions |
+| `terminal` | `pty` plus emulation, keyboard, scrollback and prompt detection |
+| `codex`, `claude`, `agy` | Each adds its adapter to `pty` independently |
+| `runtime` (default) | All six functional features |
+| `test-support` | `runtime` plus launch inspection and a test writer |
+
+Keep `test-support` out of production graphs. It exposes launch arguments
+and environment values. `harness::Scheme` and `terminal::emulation::Scheme`
+refer to the same type when both are enabled.
+
+## 6. Process Lifecycle
+
+Retain the child handle until `wait` or `stop_group` completes. Use
+`identity()` to bind the PID to its kernel birth identifier and boot.
+`liveness()` returns `None` when evidence is unavailable. `childless()` is
+true only for `ChildState::Childless`. A snapshot cannot prevent a subsequent
+fork or prove that a session is idle.
+
+```rust,no_run
+use agentamer::pty::Launch;
+use std::{error::Error, path::Path};
+
+async fn supervise(helper: &Path, work: &Path) -> Result<(), Box<dyn Error>> {
+    let mut session = Launch::new(helper).current_dir(work)
+        .env_remove("CLAUDE_CODE_MESSAGING_TOKEN").spawn(24, 80)?;
     let owner = session.child.identity()?;
-    assert_eq!(owner.pid, session.child.id());
     session.writer.resize(32, 100)?;
-    session.child.stop_group().await
+    session.child.stop_group().await?;
+    assert_eq!(owner.liveness(), Some(false));
+    Ok(())
 }
 ```
 
-Run inside Tokio with I/O and timers enabled. Pass a trusted executable
-and authorize its working directory first. The child inherits the parent
-environment with the requested removals and overrides. The launch builder
-does not implement Debug. Keep secrets out of arguments and terminal logs.
-For a long-running child, drain the reader concurrently or use
-`terminal::Tty::drain`. Keep the child until `wait` or `stop_group` completes.
-Check `BoundProcess` for continued ownership. A PID alone can be reused.
+## 7. Terminal Management
 
-Start with `harness::command` for interactive agents. It clears inherited
-native session markers. Give `claude::session` or `agy::session` a fresh,
-private directory for each launch. The caller keeps files available for
-the whole session and removes the directory on failure or completion.
-Use `claude::session_with_config` for an observer, additional lifecycle
-commands, inbox acceptance and a stdio MCP server. Quote hook commands
-for the runtime shell and omit any already installed handlers.
-`agy::session_with_grants` accepts per-session allow rules. Use
-`agy::session_with_permissions` to retain existing allow, ask and deny rules
-when agy replaces the permissions field.
-The caller approves the workspace before invoking the Codex project trust or agy workspace helpers.
-These helpers write no global configuration.
+Spawn inside Tokio with I/O and timers enabled. Drain the reader concurrently
+for long sessions. `Tty::drain` maintains the screen and answers terminal
+queries even without a viewer. `Tty::join` returns a mirror, change receiver
+and mode and keyboard preambles. Encode keys using the current cursor mode.
 
-Use `harness::codex::Server` to own a dedicated local server. Supply the
-authentication digest and keep the token in your broker.
-`Server::start_with_config` accepts a `codex::SessionConfig` for scoped
-MCP servers and exact command hook trust. Only supply trusted commands.
-Use the WebSocket
-client on a trusted local stream only. The embedding application is
-responsible for authenticating peers, setting timeouts, interpreting
-events, granting approvals and choosing when to resume a thread. An ACP
-client can run as a supplied executable with its own protocol and UI.
+```rust
+use agentamer::terminal::keys;
 
-The default `runtime` feature provides these APIs. With default features
-disabled, only native Windows utilities are available on Windows.
-Enable `test-support` only for non-production adapter tests. Cargo unifies
-features across dependencies, so enabling it in a production graph exposes
-command inspection helpers and test sinks to other consumers.
-The [standalone test](tests/standalone.rs) uses its own test executable
-as a fake agent, exercises two simultaneous sessions and needs no account.
+let mut input = Vec::new();
+for key in keys::parse("down enter")? {
+    key.encode(false, &mut input);
+}
+assert_eq!(input, b"\x1b[B\r");
+# Ok::<(), String>(())
+```
+
+## 8. Runtime Configuration
+
+`harness::command` sets terminal defaults and removes selected inherited
+session markers. Create a fresh private directory for each Claude or agy
+launch. Keep it until exit and remove it on any failure. Configuration files
+are created exclusively. An earlier file can remain if a later write fails.
+
+Use `claude::session_with_config` to add lifecycle hooks, a stdio MCP server
+or inbox acceptance. Supply complete permission rules to
+`agy::session_with_permissions` when existing ask and deny rules must survive.
+For Codex, pass `SessionConfig` to `Server::start_with_config`. A hook override
+trusts the exact command supplied.
+
+```rust
+use agentamer::harness::codex::SessionConfig;
+
+let mut config = SessionConfig::default();
+config.hook("Stop", "stop", "my-host observe", 10);
+assert_eq!(config.overrides().count(), 1);
+```
+
+## 9. Compatibility
+
+CI targets macOS, Linux and Windows. OS inspection facilities and native
+harness protocols vary. See [compatibility](docs/compatibility.md) for
+platform limits and the scope of local validation.
+
+## 10. Security and Credentials
+
+- Authorize the executable, working directory and repository root before
+  generating trust overrides. Quote hook commands for the target shell.
+- Launches inherit the host environment. Remove secrets and explicitly scope
+  profile paths before spawning. A settings overlay alone does not isolate
+  a third-party executable from its normal profile.
+- Keep tokens out of arguments, MCP overrides, terminal logs and diagnostics.
+  `Launch` has no `Debug` implementation. Treat raw replies and approval labels
+  as sensitive. Use the WebSocket client only on a trusted local stream.
+- Authenticate peers and verify effective settings before granting access.
+  A terminal hint or a completed turn cannot establish task acceptance.
+  See [architecture](docs/architecture.md) for ownership and cancellation.
+
+## 11. Examples
+
+```sh
+cargo run --locked --example pty_session
+cargo run --locked --example harness_config
+```
+
+[PTY session](examples/pty_session.rs) uses a controlled child.
+[Harness configuration](examples/harness_config.rs) builds temporary overlays
+and in-memory overrides without starting any agent.
+
+## 12. Testing
+
+```sh
+cargo test --locked
+cargo test --locked --all-features
+cargo test --locked --no-default-features --features process --lib
+```
+
+The [standalone tests](tests/standalone.rs) use a fake executable. When Codex
+is installed, a separate test checks local discovery without starting a model
+turn. See [testing](docs/testing.md) for strict discovery and the offline
+consumer test.
+
+## 13. License
+
+[MIT](LICENSE) © 2026 Wendell Wang.

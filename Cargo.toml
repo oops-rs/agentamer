@@ -12,12 +12,15 @@ keywords = ["agent", "pty", "terminal", "codex", "claude"]
 categories = ["command-line-interface", "development-tools", "os"]
 
 [features]
-# Windows IPC clients share only the native handle and process primitives.
 default = ["runtime"]
+process = ["dep:serde", "dep:libc"]
+pty = ["process", "dep:anyhow", "dep:tokio", "dep:pty-process", "dep:rustix"]
+terminal = ["pty", "dep:vt100", "dep:unicode-width", "dep:tracing"]
+codex = ["pty", "dep:serde_json", "dep:sha2", "dep:thiserror", "dep:toml", "dep:tracing"]
+claude = ["pty", "dep:serde_json", "dep:sha2"]
+agy = ["pty", "dep:serde_json"]
+runtime = ["process", "pty", "terminal", "codex", "claude", "agy"]
 test-support = ["runtime"]
-runtime = ["dep:anyhow", "dep:libc", "dep:pty-process", "dep:rustix",
-           "dep:sha2", "dep:serde", "dep:serde_json", "dep:thiserror", "dep:tokio", "dep:toml",
-           "dep:unicode-width", "dep:vt100", "dep:tracing"]
 
 [dependencies]
 anyhow = { version = "1", optional = true }
@@ -51,6 +54,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+serde_json = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["test-util", "rt-multi-thread", "macros"] }
 
@@ -72,3 +76,11 @@ lto = "thin"
 codegen-units = 1
 opt-level = "s"
 strip = "symbols"
+
+[[example]]
+name = "pty_session"
+required-features = ["pty"]
+
+[[example]]
+name = "harness_config"
+required-features = ["claude", "agy", "codex"]

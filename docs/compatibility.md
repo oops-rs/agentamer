@@ -1,0 +1,44 @@
+# Compatibility
+
+Agentamer 0.1.0 uses Rust 2024 and has an MSRV of 1.95. The locked graph
+is checked with Rust 1.95.0. Use a Tokio runtime with I/O and time enabled
+for PTY sessions and async harness operations.
+
+## Operating systems
+
+| Platform | Terminal and process support | Constraints |
+| --- | --- | --- |
+| macOS | Unix PTY, libproc generation identifiers, boot session UUID and child enumeration | Some inspection requires matching ownership. agy discovery invokes `/usr/sbin/lsof`. |
+| Linux | Unix PTY, procfs start ticks and boot ID, child lists across all threads | Requires accessible `/proc`, including `task/<tid>/children` for child observations. Confinement or missing kernel support may limit inspection. |
+| Windows | ConPTY, job objects, creation times, Tool Help snapshots | Requires a ConPTY-capable system. The `win` primitives also build without default features. The Claude inbox transport is Unix-only. |
+
+Other Unix systems may support PTYs without process generations. Child
+enumeration reports `Unsupported` on targets without an implementation.
+OS snapshots are transient. PID and start-time resolution depend on the OS.
+The CI targets are Ubuntu 22.04, macOS 15 and Windows Server 2022.
+
+## Harness capability checks
+
+**Codex.** The local discovery test exercised `codex-cli 0.178.0` with an
+isolated home. It checks strict App Server flags, command hashing and hook
+discovery with competing project settings. The version gate accepts 0.x
+versions with minor version 178 or higher. Passing the version gate alone
+does not prove protocol compatibility. RPC tests use in-memory peers. The
+WebSocket helper expects an already trusted local stream and does not verify
+`Sec-WebSocket-Accept`. Model access and remote authentication require
+separate deployment checks.
+
+**Claude Code.** Tests cover overlay creation, synthetic approval and tool
+events, and inbox framing over local Unix sockets. The inbox is undocumented.
+Treat nonempty replies as sensitive and silence as inconclusive. Hosts
+should verify hook fields and settings behavior against their own CLI.
+The Windows inbox returns an unsupported connection error.
+
+**Antigravity (agy).** Tests exercise settings generation, invalid IDs and
+path construction without launching the agent. Resume IDs use UUID syntax.
+Lock inspection relies on open-file information and advisory locking.
+Conversation paths are metadata only. No database schema is assumed.
+
+The portable suite does not certify any installed Claude or agy version.
+An executable can read or update its normal profile unless the caller scopes
+its environment and verifies how that particular runtime resolves settings.

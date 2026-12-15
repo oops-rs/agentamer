@@ -528,7 +528,11 @@ impl Client {
             Ok(Ok((result, by_thread))) => {
                 verify_hook_coverage(&result, by_thread, cwd, expected, &is_owned_command)
             }
-            _ => HookCoverageReport::unknown(expected),
+            Ok(Err(_)) => HookCoverageReport::unknown(expected),
+            Err(_) => {
+                tracing::debug!("Codex hook discovery timed out, discard the connection");
+                HookCoverageReport::unknown(expected)
+            }
         }
     }
 

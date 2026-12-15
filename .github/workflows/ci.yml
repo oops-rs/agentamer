@@ -1,0 +1,47 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --all -- --check
+      - name: Check and lint every feature slice
+        run: |
+          for feature in none process pty terminal codex claude agy runtime default all; do
+            case "$feature" in
+              none) flags=(--no-default-features) ;;
+              default) flags=() ;;
+              all) flags=(--all-features) ;;
+              *) flags=(--no-default-features --features "$feature") ;;
+            esac
+            cargo check --locked "${flags[@]}"
+            cargo clippy --locked --all-targets "${flags[@]}" -- -D warnings
+          done
+      - run: cargo doc --locked --no-deps --all-features
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - run: cargo test --locked
+      - run: cargo test --locked --all-features
+      - run: cargo test --locked --no-default-features --features process --lib
+      - run: cargo test --locked --doc
+      - run: cargo test --locked --examples
+      - run: cargo run --locked --example pty_session
+      - run: cargo run --locked --example harness_config
+      - run: cargo package --locked
+      - run: ./scripts/test-package-consumer.sh
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - run: cargo +1.95.0 check --locked --all-features --all-targets

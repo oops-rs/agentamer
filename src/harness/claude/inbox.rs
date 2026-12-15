@@ -74,20 +74,56 @@ impl Default for PushOptions {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum InboxError {
-    #[error("inbox socket {path} refused the connection: {source}")]
-    Connect { path: PathBuf, source: io::Error },
-    #[error("inbox socket {0}: connect timed out")]
+    Connect {
+        path: PathBuf,
+        source: io::Error,
+    },
     ConnectTimeout(PathBuf),
-    #[error("inbox socket {path}: write failed: {source}")]
-    Write { path: PathBuf, source: io::Error },
-    #[error("inbox socket {0}: write timed out")]
+    Write {
+        path: PathBuf,
+        source: io::Error,
+    },
     WriteTimeout(PathBuf),
     /// This process was started confined to a test's directory
     /// by the caller and the socket is outside it.
-    #[error("inbox socket {0} is outside the directory this process is confined to")]
     Outside(PathBuf),
+}
+
+impl std::fmt::Display for InboxError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Connect { path, source } => write!(
+                f,
+                "inbox socket {} refused the connection: {source}",
+                path.display()
+            ),
+            Self::ConnectTimeout(path) => {
+                write!(f, "inbox socket {}: connect timed out", path.display())
+            }
+            Self::Write { path, source } => {
+                write!(f, "inbox socket {}: write failed: {source}", path.display())
+            }
+            Self::WriteTimeout(path) => {
+                write!(f, "inbox socket {}: write timed out", path.display())
+            }
+            Self::Outside(path) => write!(
+                f,
+                "inbox socket {} is outside the directory this process is confined to",
+                path.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for InboxError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Connect { source, .. } | Self::Write { source, .. } => Some(source),
+            _ => None,
+        }
+    }
 }
 
 impl InboxError {

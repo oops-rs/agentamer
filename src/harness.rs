@@ -1,10 +1,14 @@
 //! Native launch arguments. Explicit executables, directories and session
 //! identities come from the caller. No global configuration is installed.
-use crate::{pty::Launch, terminal::emulation::Scheme};
+use crate::pty::Launch;
+pub use crate::scheme::Scheme;
 use std::path::Path;
 
+#[cfg(feature = "agy")]
 pub mod agy;
+#[cfg(feature = "claude")]
 pub mod claude;
+#[cfg(feature = "codex")]
 pub mod codex;
 
 /// Caller-selected stdio server. The executable is a path, not a shell command.
@@ -41,12 +45,14 @@ pub fn command(program: &Path, cwd: &Path, scheme: Scheme) -> Launch {
         .utf8_locale()
 }
 
+#[cfg(any(feature = "claude", feature = "codex"))]
 fn valid_session_id(id: &str) -> bool {
     !id.is_empty() && id.trim() == id && !id.chars().any(char::is_control)
 }
 
 /// Write in a private, per-launch directory owned and removed by the caller.
 /// Refuse to follow or replace an existing settings file.
+#[cfg(any(feature = "claude", feature = "agy"))]
 fn settings(path: &Path, value: serde_json::Value) -> std::io::Result<()> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();

@@ -7,13 +7,21 @@
 #[cfg(windows)]
 pub mod win;
 
-#[cfg(feature = "runtime")]
+#[cfg(feature = "process")]
 pub mod process;
-#[cfg(feature = "runtime")]
+#[cfg(feature = "pty")]
 pub mod pty;
 
-#[cfg(feature = "runtime")]
+#[cfg(feature = "terminal")]
 pub mod terminal;
 
-#[cfg(feature = "runtime")]
+#[cfg(any(
+    feature = "terminal",
+    feature = "codex",
+    feature = "claude",
+    feature = "agy"
+))]
+mod scheme;
+
+#[cfg(any(feature = "codex", feature = "claude", feature = "agy"))]
 pub mod harness;

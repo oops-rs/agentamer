@@ -455,11 +455,13 @@ pub fn permission_key(rows: &[String], choice: PermissionChoice) -> Result<char,
     char::from_digit(*n, 10).ok_or(NoChoice::NotShown)
 }
 
-fn write_marker<T: Serialize>(path: &Path, value: Option<&T>) -> std::io::Result<()> {
+// Both wire formats contain only decimal u64 fields. Keep the JSON codec
+// out of terminal-only builds and check the format with serde in tests.
+fn write_marker(path: &Path, value: Option<String>) -> std::io::Result<()> {
     match value {
         Some(data) => {
             let staged = path.with_extension("tmp");
-            std::fs::write(&staged, serde_json::to_vec(data)?)?;
+            std::fs::write(&staged, data)?;
             std::fs::rename(staged, path)
         }
         None => match std::fs::remove_file(path) {
@@ -519,7 +521,7 @@ pub async fn watch(dir: &Path, screen: &Screen, quiet: Duration) -> anyhow::Resu
             None
         };
         if now != shown {
-            match write_marker(&marker, now.as_ref()) {
+            match write_marker(&marker, now.map(|m| format!(r#"{{"since":{}}}"#, m.since))) {
                 Ok(()) => shown = now,
                 Err(error) => tracing::warn!(%error, "recording a prompt on the hosted screen"),
             }
@@ -538,7 +540,11 @@ pub async fn watch(dir: &Path, screen: &Screen, quiet: Duration) -> anyhow::Resu
             None
         };
         if drop_now != api_drop_shown {
-            match write_marker(&api_drop_marker, drop_now.as_ref()) {
+            match write_marker(
+                &api_drop_marker,
+                drop_now
+                    .map(|m| format!(r#"{{"since":{},"fingerprint":{}}}"#, m.since, m.fingerprint)),
+            ) {
                 Ok(()) => api_drop_shown = drop_now,
                 Err(error) => {
                     tracing::warn!(%error, "recording an API disconnect on the hosted screen")

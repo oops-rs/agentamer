@@ -1,0 +1,83 @@
+# Testing
+
+## Local checks
+
+From a clean checkout with the locked dependencies available, run
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets --all-features -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --all-features
+cargo test --locked
+cargo test --locked --all-features
+cargo test --locked --no-default-features --features process --lib
+cargo test --locked --doc
+cargo run --locked --example pty_session
+cargo run --locked --example harness_config
+```
+
+CI also checks and lints every individual feature with defaults disabled.
+The Clippy configuration permits unwraps in test code. Production code
+retains the manifest warnings. The test harness needs permission to inspect
+its children, allocate pseudoterminals and bind local Unix sockets on Unix.
+The private-parent fixture uses copies of the test executable so other tests
+cannot change its expected child count.
+
+## Portable and installed-runtime checks
+
+Most tests use temporary directories, local peers and the test executable
+itself. The Codex discovery test skips an absent executable by default.
+With Codex installed it uses temporary `HOME`, `CODEX_HOME` and project
+directories, checks startup configuration and issues `initialize` and
+`hooks/list`. It sends no model turn. To make absence a failure, run
+
+```sh
+AGENTAMER_REQUIRE_REAL_HARNESSES=1 cargo test --locked
+```
+
+Use a test environment free of user credentials and inherited session
+markers. The switch requires local Codex discovery only. Claude and agy
+coverage uses fixtures. See [compatibility](compatibility.md).
+
+## Evidence and failure injection
+
+Keep process start, runtime readiness, turn start, turn completion, process
+exit, tool result, approval request and approval resolution separate in
+test assertions. For example, a process can start and exit before its first
+handshake. A failed tool can finish while a turn continues. Only the
+embedding application defines task acceptance, evidence trust, independent
+review and memory policy. See the [signal table](architecture.md#runtime-evidence).
+
+| Failure to inject | Test seam and expected observation |
+| --- | --- |
+| Process crash | End a controlled PTY child with a nonzero status. Check `wait` and the previous binding separately. |
+| Backend loss | Close the local peer or terminate a dedicated backend after startup. Check the RPC error and process binding independently. |
+| Interrupted launch | Drop an unpublished session. Bound the wait for the child's binding to end, as in `tests/standalone.rs`. |
+| Session replacement | Send a different `thread.id` in a fake resume response. Expect a protocol error. Invalid Claude or agy IDs must leave no overlay. |
+| Lost connection | Use a duplex peer that stays silent or closes mid-frame. Check timeout or read failure and discard a connection with uncertain writes. |
+| Interrupted tool execution | Feed `PostToolUseFailure` with `is_interrupt=true`. Assert both outcome flags and the same request fingerprint. |
+
+## Packaged consumer
+
+```sh
+cargo fetch --locked
+cargo package --locked
+./scripts/test-package-consumer.sh
+```
+
+The script runs offline. It packages the clean checkout, unpacks the archive
+outside the repository and creates an independent Cargo workspace. Set
+`TMPDIR` outside the checkout. The script checks the normal and build
+dependency tree for the original workspace prefix, compiles without defaults,
+tests the process-only binding and runs the packaged `standalone` tests with
+`runtime`. It builds and executes the PTY example as the consumer binary,
+printing its stripped size before cleanup. Compare sizes on the same target
+and Rust version with identical release settings.
+
+To count unique normal packages including distinct versions and excluding
+the root, change the feature in this command as needed.
+
+```sh
+cargo tree --locked -e normal --prefix none --no-default-features --features process \
+  | awk '$1 != "agentamer" {print $1, $2}' | sort -u | wc -l
+```
