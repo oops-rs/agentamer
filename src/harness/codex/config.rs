@@ -242,6 +242,13 @@ mod tests {
                     .is_some_and(|minor| minor >= 178)
                 && parts.next().is_some_and(|n| n.parse::<u32>().is_ok())
         });
+        if !required && (!version.status.success() || !compatible) {
+            eprintln!(
+                "Skipping real Codex app-server test because Codex 0.178.0 or newer 0.x is required, got {}",
+                stdout.trim()
+            );
+            return;
+        }
         assert!(
             version.status.success() && compatible,
             "Codex 0.178.0 or newer 0.x required, got {stdout}"
