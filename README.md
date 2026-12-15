@@ -6,7 +6,7 @@ Codex, Claude Code and Antigravity sessions. It has no dependency on any
 other Senate package, database, daemon or installed command.
 
 ```rust
-use senate_host::pty::Launch;
+use agentamer::pty::Launch;
 use std::path::Path;
 
 async fn run_once(helper: &Path, work: &Path) -> anyhow::Result<()> {

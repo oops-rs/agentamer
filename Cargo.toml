@@ -1,11 +1,15 @@
 [package]
-name = "senate-host"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-repository.workspace = true
-description = "Local agent harnesses, process supervision and virtual terminals for Rust hosts."
+name = "agentamer"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+description = "A Rust library for hosting, supervising and interacting with native AI coding agents."
+repository = "https://github.com/oops-rs/agentamer"
+documentation = "https://docs.rs/agentamer"
+readme = "README.md"
+keywords = ["agent", "pty", "terminal", "codex", "claude"]
+categories = ["command-line-interface", "development-tools", "os"]
 
 [features]
 # Windows IPC clients share only the native handle and process primitives.
@@ -16,21 +20,21 @@ runtime = ["dep:anyhow", "dep:libc", "dep:pty-process", "dep:rustix",
            "dep:unicode-width", "dep:vt100", "dep:tracing"]
 
 [dependencies]
-anyhow = { workspace = true, optional = true }
-sha2 = { workspace = true, optional = true }
-serde = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
-thiserror = { workspace = true, optional = true }
-tokio = { workspace = true, features = ["rt", "macros", "process", "net", "sync", "time", "io-util"], optional = true }
-toml = { workspace = true, optional = true }
-tracing = { workspace = true, optional = true }
+anyhow = { version = "1", optional = true }
+sha2 = { version = "0.10", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+thiserror = { version = "2", optional = true }
+tokio = { version = "1", default-features = false, features = ["rt", "macros", "process", "net", "sync", "time", "io-util"], optional = true }
+toml = { version = "0.8", optional = true }
+tracing = { version = "0.1", optional = true }
 unicode-width = { version = "0.2", optional = true }
-vt100 = { workspace = true, optional = true }
+vt100 = { version = "0.18.1", optional = true }
 
 [target.'cfg(unix)'.dependencies]
-libc = { workspace = true, optional = true }
-pty-process = { workspace = true, optional = true }
-rustix = { workspace = true, optional = true }
+libc = { version = "0.2", optional = true }
+pty-process = { version = "0.5.4", features = ["async"], optional = true }
+rustix = { version = "1.1.6", features = ["fs", "process", "termios", "time"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -47,8 +51,24 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
-tempfile.workspace = true
-tokio = { workspace = true, features = ["test-util", "rt-multi-thread", "macros"] }
+tempfile = "3"
+tokio = { version = "1", features = ["test-util", "rt-multi-thread", "macros"] }
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+
+[package.metadata.docs.rs]
+all-features = false
+features = ["runtime"]
+rustdoc-args = ["--cfg", "docsrs"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = "s"
+strip = "symbols"

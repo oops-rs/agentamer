@@ -1,6 +1,6 @@
 //! Also run verbatim as an external crate against the packaged library.
 #![cfg(feature = "runtime")]
-use senate_host::{
+use agentamer::{
     harness::{self, agy, claude},
     pty::{Launch, Session},
     terminal::emulation::Scheme,
