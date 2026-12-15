@@ -165,6 +165,150 @@ impl BoundProcess {
     }
 }
 
+/// Direct children observed between two checks of the process identity.
+/// This is a snapshot, not a guarantee against concurrent forks or exits.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChildState {
+    /// The bound process was live and no children were found.
+    Childless,
+    /// At least this many direct children were observed (including possible
+    /// children whose birth could not be checked on Windows).
+    HasChildren(usize),
+    /// The bound process exited or the machine rebooted.
+    Exited,
+    /// A different process now occupies the PID.
+    Reused,
+    /// Child enumeration is unavailable on this platform.
+    Unsupported,
+    /// Identity or enumeration could not be verified. Never assume childless.
+    ObservationFailed(io::ErrorKind),
+}
+
+impl BoundProcess {
+    /// Observe direct children, checking boot and process identity on both sides.
+    pub fn children_state(&self) -> ChildState {
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        return self.children_given(count_children);
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+        ChildState::Unsupported
+    }
+
+    /// True only for a verified live process observed without children.
+    pub fn childless(&self) -> bool {
+        matches!(self.children_state(), ChildState::Childless)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn children_given(&self, enumerate: impl FnOnce(&Self) -> io::Result<usize>) -> ChildState {
+        use ChildState::*;
+        match boot_id() {
+            Err(e) => return ObservationFailed(e.kind()),
+            Ok(boot) if boot != self.boot => return Exited,
+            Ok(_) => {}
+        }
+        match inspect(self.pid) {
+            Ok(process) if process.identity.birth != self.birth => return Reused,
+            Err(_) if !pid_alive(self.pid) => return Exited,
+            Err(e) => return ObservationFailed(e.kind()),
+            Ok(_) => {}
+        }
+
+        // Even a failed read may be explained by the parent disappearing.
+        let count = enumerate(self);
+        match self.liveness() {
+            Some(true) => match count {
+                Ok(0) => Childless,
+                Ok(n) => HasChildren(n),
+                Err(e) => ObservationFailed(e.kind()),
+            },
+            Some(false) => match inspect(self.pid) {
+                Ok(process) if process.identity.birth != self.birth => Reused,
+                _ => Exited,
+            },
+            None => ObservationFailed(io::ErrorKind::Other),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn count_children(parent: &BoundProcess) -> io::Result<usize> {
+    let pid = parent.pid as libc::pid_t; // validated by inspect
+    let list = |buffer: &mut [libc::pid_t]| -> io::Result<usize> {
+        let bytes =
+            i32::try_from(std::mem::size_of_val(buffer)).map_err(|_| io::ErrorKind::InvalidData)?;
+        let ptr = if buffer.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            buffer.as_mut_ptr().cast()
+        };
+        // SAFETY: null with zero bytes requests a size estimate, otherwise the
+        // slice holds the entire writable byte range. errno is thread-local.
+        let count = unsafe {
+            *libc::__error() = 0;
+            let n = libc::proc_listchildpids(pid, ptr, bytes);
+            if n < 0 || (n == 0 && *libc::__error() != 0) {
+                return Err(io::Error::last_os_error());
+            }
+            n as usize
+        };
+        Ok(count)
+    };
+    let mut capacity = list(&mut [])? + 1;
+    loop {
+        let mut children = vec![0; capacity];
+        let n = list(&mut children)?;
+        if n < capacity {
+            return Ok(children[..n].iter().filter(|&&child| child != pid).count());
+        }
+        // A full buffer may be truncated if a child appeared during the call.
+        capacity = n * 2;
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn count_children(parent: &BoundProcess) -> io::Result<usize> {
+    use std::{collections::HashSet, fs};
+    let tasks = PathBuf::from(format!("/proc/{}/task", parent.pid));
+    let mut children = HashSet::new();
+    let mut observed = false;
+    for task in fs::read_dir(&tasks)? {
+        let path = task?.path();
+        let list = match fs::read_to_string(path.join("children")) {
+            Ok(list) => list,
+            // A vanished thread is normal. A missing children file on an
+            // existing thread (e.g. kernel support absent) is not.
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !path.try_exists()? => continue,
+            Err(e) => return Err(e),
+        };
+        observed = true;
+        for entry in list.split_ascii_whitespace() {
+            let pid = entry
+                .parse::<u32>()
+                .map_err(|_| io::ErrorKind::InvalidData)?;
+            if pid != parent.pid {
+                children.insert(pid);
+            }
+        }
+    }
+    if !observed {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    Ok(children.len())
+}
+
+#[cfg(windows)]
+fn count_children(parent: &BoundProcess) -> io::Result<usize> {
+    Ok(crate::win::processes()?
+        .into_iter()
+        .filter(|entry| entry.parent == parent.pid && entry.pid != parent.pid)
+        // Windows preserves the recorded parent PID after its owner exits.
+        // Exclude only proven stale entries, counting inaccessible ones.
+        .filter(|entry| !matches!(crate::win::birth(entry.pid), Ok(birth) if birth < parent.birth))
+        .count())
+}
+
 #[derive(Debug)]
 pub struct Process {
     pub identity: ProcessIdentity,
@@ -711,5 +855,97 @@ mod matching_tests {
             "codex-x86_64-pc-windows-msvc",
             "claude"
         ));
+    }
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux", windows)))]
+mod child_tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    // Run in a private copy of the test executable so parallel tests cannot
+    // contribute children to the counts. Each leaf exits on pipe EOF.
+    fn fixture(role: &str) -> io::Result<std::process::Child> {
+        Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "process::child_tests::child_fixture",
+                "--nocapture",
+            ])
+            .env("AGENTAMER_CHILD_FIXTURE", role)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+    }
+
+    #[test]
+    fn child_fixture() -> io::Result<()> {
+        match std::env::var("AGENTAMER_CHILD_FIXTURE").as_deref() {
+            Ok("leaf") => {
+                std::io::stdin().read_line(&mut String::new())?;
+                return Ok(());
+            }
+            Ok("parent") => {
+                std::io::stdin().read_line(&mut String::new())?;
+            }
+            _ => return Ok(()),
+        }
+        let parent = BoundProcess::capture(inspect(std::process::id())?.identity)?;
+        let mut children = Vec::new();
+        for n in [1, 24] {
+            while children.len() < n {
+                children.push(fixture("leaf")?);
+            }
+            assert_eq!(parent.children_state(), ChildState::HasChildren(n));
+            assert!(!parent.childless());
+            for mut child in children.drain(..) {
+                assert!(child.wait()?.success());
+            }
+            assert_eq!(parent.children_state(), ChildState::Childless);
+            assert!(parent.childless());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn counts_direct_children_and_detects_exited_parent() -> io::Result<()> {
+        let mut child = fixture("parent")?;
+        let bound = BoundProcess::capture(inspect(child.id())?.identity)?;
+        assert!(child.wait()?.success());
+        assert_eq!(bound.children_state(), ChildState::Exited);
+        assert!(!bound.childless());
+        Ok(())
+    }
+
+    #[test]
+    fn exit_during_enumeration_invalidates_an_empty_snapshot() -> io::Result<()> {
+        let mut child = fixture("leaf")?;
+        let bound = BoundProcess::capture(inspect(child.id())?.identity)?;
+        let state = bound.children_given(|_| {
+            assert!(child.wait()?.success());
+            Ok(0)
+        });
+        assert_eq!(state, ChildState::Exited);
+        assert!(!bound.childless());
+        Ok(())
+    }
+
+    #[test]
+    fn changed_identity_and_observation_failure_are_not_childless() -> io::Result<()> {
+        let mut bound = BoundProcess::capture(inspect(std::process::id())?.identity)?;
+        let failed = bound.children_given(|_| Err(io::ErrorKind::PermissionDenied.into()));
+        assert_eq!(
+            failed,
+            ChildState::ObservationFailed(io::ErrorKind::PermissionDenied)
+        );
+        assert_ne!(failed, ChildState::Childless);
+        bound.birth ^= 1;
+        assert_eq!(bound.children_state(), ChildState::Reused);
+        assert!(!bound.childless());
+        bound.birth ^= 1;
+        bound.boot.push('!');
+        assert_eq!(bound.children_state(), ChildState::Exited);
+        assert!(!bound.childless());
+        Ok(())
     }
 }

@@ -41,6 +41,10 @@ pub fn command(program: &Path, cwd: &Path, scheme: Scheme) -> Launch {
         .utf8_locale()
 }
 
+fn valid_session_id(id: &str) -> bool {
+    !id.is_empty() && id.trim() == id && !id.chars().any(char::is_control)
+}
+
 /// Write in a private, per-launch directory owned and removed by the caller.
 /// Refuse to follow or replace an existing settings file.
 fn settings(path: &Path, value: serde_json::Value) -> std::io::Result<()> {

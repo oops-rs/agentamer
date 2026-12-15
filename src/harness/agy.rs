@@ -40,6 +40,12 @@ pub fn session_with_permissions(
     permissions: serde_json::Map<String, serde_json::Value>,
 ) -> std::io::Result<Launch> {
     let command = match start {
+        Start::Resume(id) if !valid_id(id) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid Antigravity conversation ID",
+            ));
+        }
         Start::Resume(id) => cmd.arg(format!("--conversation={id}")),
         Start::Prompt(prompt) => cmd.arg(format!("--prompt-interactive={prompt}")),
     };
@@ -76,6 +82,16 @@ pub fn valid_id(id: &str) -> bool {
             }
         })
 }
+
+/// Expected local conversation store path under an explicit home directory.
+/// Does not touch the filesystem or export conversation history.
+pub fn conversation_db_path(home: &Path, id: &str) -> Option<std::path::PathBuf> {
+    (home.is_absolute() && valid_id(id)).then(|| {
+        home.join(".gemini/antigravity-cli/conversations")
+            .join(format!("{}.db", id.to_ascii_lowercase()))
+    })
+}
+
 /// A silent startup hook leaves us without a conversation ID. Discover
 /// candidates only among this actor's open files, never by directory age.
 #[cfg(target_os = "macos")]
@@ -173,5 +189,41 @@ pub fn is_open(home: &Path, conversation: &str) -> Option<bool> {
         Ok(()) => Some(false),
         Err(std::fs::TryLockError::WouldBlock) => Some(true),
         Err(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_resume_creates_no_settings() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        for id in ["", "invalid", "../escape"] {
+            let result = session(
+                Launch::new("fixture"),
+                dir.path(),
+                dir.path(),
+                Start::Resume(id),
+            );
+            assert!(matches!(result, Err(e) if e.kind() == std::io::ErrorKind::InvalidInput));
+        }
+        assert!(!dir.path().join("agy-settings.json").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn conversation_location_requires_absolute_home_and_uuid() -> std::io::Result<()> {
+        let id = "12345678-ABCD-4321-ABCD-0123456789AB";
+        let home = std::env::current_dir()?;
+        assert_eq!(
+            conversation_db_path(&home, id),
+            Some(home.join(
+                ".gemini/antigravity-cli/conversations/12345678-abcd-4321-abcd-0123456789ab.db"
+            ))
+        );
+        assert_eq!(conversation_db_path(Path::new("relative"), id), None);
+        assert_eq!(conversation_db_path(&home, "../escape"), None);
+        Ok(())
     }
 }

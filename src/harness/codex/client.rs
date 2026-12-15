@@ -203,13 +203,48 @@ pub enum HookCoverageState {
     Untrusted,
 }
 
+/// A fixed, non-sensitive explanation of a hook observation.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookCoverageReason {
+    Verified,
+    Unavailable,
+    InvalidExpectation,
+    MissingUserHookKey,
+    DuplicateHandlers,
+    MissingOrConflictingHookKey,
+    Disabled,
+    TrustOrHashMismatch,
+    InvalidTrustMetadata,
+    IncompatibleHandler,
+    NoMatchingHandler,
+}
+
+impl HookCoverageReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Verified => "verified",
+            Self::Unavailable => "unavailable",
+            Self::InvalidExpectation => "invalid expectation",
+            Self::MissingUserHookKey => "missing user hook key",
+            Self::DuplicateHandlers => "duplicate handlers",
+            Self::MissingOrConflictingHookKey => "missing or conflicting hook key",
+            Self::Disabled => "disabled",
+            Self::TrustOrHashMismatch => "trust or hash mismatch",
+            Self::InvalidTrustMetadata => "invalid trust metadata",
+            Self::IncompatibleHandler => "incompatible handler",
+            Self::NoMatchingHandler => "no matching handler",
+        }
+    }
+}
+
 /// Only fixed labels are retained. Neither the RPC response nor the launch
 /// metadata (which can include paths in hook keys) belongs in diagnostics.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventHookCoverage {
     pub event: &'static str,
     pub state: HookCoverageState,
-    pub reason: &'static str,
+    pub reason: HookCoverageReason,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -228,35 +263,11 @@ impl HookCoverageReport {
                 .map(|hook| EventHookCoverage {
                     event: event_names(&hook.event).0,
                     state: HookCoverageState::Unknown,
-                    reason: "unavailable",
+                    reason: HookCoverageReason::Unavailable,
                 })
                 .collect(),
             warnings_count: 0,
         }
-    }
-
-    pub fn summary_en(&self) -> Option<&'static str> {
-        use HookCoverageState::*;
-        Some(match self.overall {
-            Verified => return None,
-            Missing => "A required Senate hook is missing. Check the Codex hook configuration.",
-            Disabled => "A required Senate hook is disabled. Check the Codex hook settings.",
-            Untrusted => {
-                "A Senate hook changed or lacks trust. Review it in Codex before trusting it."
-            }
-            Unknown => "Could not verify Senate hooks in Codex.",
-        })
-    }
-
-    pub fn summary_zh(&self) -> Option<&'static str> {
-        use HookCoverageState::*;
-        Some(match self.overall {
-            Verified => return None,
-            Missing => "缺少必要的 Senate 钩子，请检查 Codex 钩子配置。",
-            Disabled => "必要的 Senate 钩子已禁用，请检查 Codex 钩子设置。",
-            Untrusted => "Senate 钩子已变更或未受信任，请先在 Codex 中审核再决定是否信任。",
-            Unknown => "无法验证 Codex 中的 Senate 钩子。",
-        })
     }
 }
 
@@ -269,54 +280,11 @@ fn event_names(event: &str) -> (&'static str, &'static str) {
     }
 }
 
-// A changed command is evidence of drift only when we can identify the
-// handler. Never use a command prefix as positive evidence of trust.
-fn senate_hook(command: &str) -> bool {
-    // Only recognize the literal forms used by the launchers, including
-    // quoted home directories and Windows executable paths.
-    fn word(input: &str) -> Option<(String, &str)> {
-        let input = input.trim_start();
-        let mut out = String::new();
-        let mut quote = None;
-        let mut chars = input.char_indices();
-        while let Some((i, c)) = chars.next() {
-            match quote {
-                Some(q) if q == c => quote = None,
-                None if matches!(c, '\'' | '"') => quote = Some(c),
-                None if c.is_whitespace() => return Some((out, &input[i..])),
-                None if c == '\\' && chars.as_str().starts_with('\'') => out.push(chars.next()?.1),
-                _ => out.push(c),
-            }
-        }
-        (quote.is_none() && !out.is_empty()).then_some((out, ""))
-    }
-    let Some((program, args)) = word(command) else {
-        return false;
-    };
-    let name = program.rsplit(['/', '\\']).next().unwrap_or_default();
-    if !matches!(
-        name.to_ascii_lowercase().as_str(),
-        "senate" | "senate.exe" | "senate-bridge" | "senate-bridge.exe"
-    ) {
-        return false;
-    }
-    let Some((flag, rest)) = word(args) else {
-        return false;
-    };
-    let args = if flag == "--home" {
-        let Some((_, args)) = word(rest) else {
-            return false;
-        };
-        args
-    } else if flag.starts_with("--home=") {
-        rest
-    } else {
-        return flag == "hook";
-    };
-    word(args).is_some_and(|(sub, _)| sub == "hook")
-}
-
-fn check_event(expected: &ExpectedHook, hooks: &[Value]) -> EventHookCoverage {
+fn check_event(
+    expected: &ExpectedHook,
+    hooks: &[Value],
+    is_owned_command: &impl Fn(&str) -> bool,
+) -> EventHookCoverage {
     use HookCoverageState::*;
     let (event, wire) = event_names(&expected.event);
     let outcome = |state, reason| EventHookCoverage {
@@ -325,7 +293,7 @@ fn check_event(expected: &ExpectedHook, hooks: &[Value]) -> EventHookCoverage {
         reason,
     };
     if wire.is_empty() || expected.expected_hash.is_empty() {
-        return outcome(Unknown, "invalid expectation");
+        return outcome(Unknown, HookCoverageReason::InvalidExpectation);
     }
     let source = match expected.source {
         ExpectedHookSource::SessionFlags => "sessionFlags",
@@ -334,7 +302,7 @@ fn check_event(expected: &ExpectedHook, hooks: &[Value]) -> EventHookCoverage {
     if expected.source == ExpectedHookSource::User
         && expected.key.as_deref().is_none_or(str::is_empty)
     {
-        return outcome(Unknown, "missing user hook key");
+        return outcome(Unknown, HookCoverageReason::MissingUserHookKey);
     }
     let mut runnable = 0;
     let mut best = None;
@@ -345,13 +313,13 @@ fn check_event(expected: &ExpectedHook, hooks: &[Value]) -> EventHookCoverage {
             continue;
         }
         let exact = h["currentHash"] == expected.expected_hash;
-        let ours = exact || h["command"].as_str().is_some_and(senate_hook);
+        let ours = exact || h["command"].as_str().is_some_and(is_owned_command);
         let trusted = h["trustStatus"] == "trusted";
         let command = h["handlerType"] == "command";
         if ours && command && trusted && h["enabled"] == true {
             runnable += 1;
             if runnable > 1 {
-                return outcome(Unknown, "duplicate handlers");
+                return outcome(Unknown, HookCoverageReason::DuplicateHandlers);
             }
         }
         if h["source"] != source {
@@ -359,7 +327,9 @@ fn check_event(expected: &ExpectedHook, hooks: &[Value]) -> EventHookCoverage {
         }
         let pinned = match (&expected.key, h.get("key")) {
             (Some(key), Some(actual)) if actual == key => true,
-            (Some(_), _) if exact => return outcome(Unknown, "missing or conflicting hook key"),
+            (Some(_), _) if exact => {
+                return outcome(Unknown, HookCoverageReason::MissingOrConflictingHookKey);
+            }
             (Some(_), _) => continue,
             _ => false,
         };
@@ -367,22 +337,22 @@ fn check_event(expected: &ExpectedHook, hooks: &[Value]) -> EventHookCoverage {
             continue;
         }
         let result = if h["enabled"] == false {
-            outcome(Disabled, "disabled")
+            outcome(Disabled, HookCoverageReason::Disabled)
         } else if matches!(h["trustStatus"].as_str(), Some("modified" | "untrusted"))
             || (h["currentHash"].is_string() && !exact)
         {
-            outcome(Untrusted, "trust or hash mismatch")
+            outcome(Untrusted, HookCoverageReason::TrustOrHashMismatch)
         } else if !trusted || !exact || h["enabled"] != true {
-            outcome(Unknown, "invalid trust metadata")
+            outcome(Unknown, HookCoverageReason::InvalidTrustMetadata)
         } else if !command
             || h.get("async").is_some_and(|v| v != false)
             || !h["matcher"].is_null()
             || h.get("timeoutSec")
                 .is_some_and(|v| v.as_u64().is_none_or(|t| t < expected.timeout_sec))
         {
-            outcome(Unknown, "incompatible handler")
+            outcome(Unknown, HookCoverageReason::IncompatibleHandler)
         } else {
-            outcome(Verified, "verified")
+            outcome(Verified, HookCoverageReason::Verified)
         };
         // A stale, non-runnable declaration must not mask a verified one.
         if best.as_ref().is_none_or(|prev: &EventHookCoverage| {
@@ -391,7 +361,7 @@ fn check_event(expected: &ExpectedHook, hooks: &[Value]) -> EventHookCoverage {
             best = Some(result);
         }
     }
-    best.unwrap_or_else(|| outcome(Missing, "no matching handler"))
+    best.unwrap_or_else(|| outcome(Missing, HookCoverageReason::NoMatchingHandler))
 }
 
 fn hook_row<'a>(result: &'a Value, by_thread: bool, cwd: Option<&Path>) -> Option<&'a Value> {
@@ -423,6 +393,7 @@ pub(super) fn verify_hook_coverage(
     by_thread: bool,
     cwd: Option<&Path>,
     expected: &[ExpectedHook],
+    is_owned_command: &impl Fn(&str) -> bool,
 ) -> HookCoverageReport {
     use HookCoverageState::*;
     let Some(row) = hook_row(result, by_thread, cwd) else {
@@ -445,7 +416,7 @@ pub(super) fn verify_hook_coverage(
     }
     let events: Vec<_> = expected
         .iter()
-        .map(|hook| check_event(hook, hooks))
+        .map(|hook| check_event(hook, hooks, is_owned_command))
         .collect();
     HookCoverageReport {
         overall: events.iter().map(|e| e.state).max().unwrap_or(Unknown),
@@ -521,6 +492,23 @@ impl Client {
         cwd: Option<&Path>,
         expected: &[ExpectedHook],
     ) -> HookCoverageReport {
+        self.check_hook_coverage_with_owner(thread_id, cwd, expected, |_| false)
+            .await
+    }
+
+    /// As [Self::check_hook_coverage], also recognizing commands belonging to
+    /// this host. Recognition can reveal drift or duplicate handlers across
+    /// layers. It never substitutes for a matching hash and trust metadata.
+    pub async fn check_hook_coverage_with_owner<F>(
+        &mut self,
+        thread_id: Option<&str>,
+        cwd: Option<&Path>,
+        expected: &[ExpectedHook],
+        is_owned_command: F,
+    ) -> HookCoverageReport
+    where
+        F: Fn(&str) -> bool,
+    {
         let query = async {
             if let Some(id) = thread_id.filter(|id| !id.is_empty()) {
                 match self.request("hooks/list", id, json!({"threadId":id})).await {
@@ -537,7 +525,9 @@ impl Client {
                 .map(|result| (result, false))
         };
         match tokio::time::timeout(Duration::from_secs(3), query).await {
-            Ok(Ok((result, by_thread))) => verify_hook_coverage(&result, by_thread, cwd, expected),
+            Ok(Ok((result, by_thread))) => {
+                verify_hook_coverage(&result, by_thread, cwd, expected, &is_owned_command)
+            }
             _ => HookCoverageReport::unknown(expected),
         }
     }
@@ -625,11 +615,24 @@ impl Client {
         id: &str,
         review: Option<Review>,
     ) -> Result<Value, RpcError> {
+        if !super::super::valid_session_id(id) {
+            return Err(RpcError::Protocol(
+                "thread/resume requires a valid thread ID".into(),
+            ));
+        }
         let mut params = json!({"threadId":id,"excludeTurns":true});
         if let Some(review) = review {
             review.apply(&mut params);
         }
-        self.request("thread/resume", id, params).await
+        let result = self.request("thread/resume", id, params).await?;
+        if result.get("thread").is_some()
+            && result.pointer("/thread/id").and_then(Value::as_str) != Some(id)
+        {
+            return Err(RpcError::Protocol(
+                "thread/resume returned a mismatched thread ID".into(),
+            ));
+        }
+        Ok(result)
     }
 
     pub async fn update_review(&mut self, id: &str, review: Review) -> Result<(), RpcError> {
@@ -805,7 +808,7 @@ mod tests {
                 "eventName":event_names(&h.event).1, "source":h.source, "key": h.key,
                 "currentHash":h.expected_hash, "trustStatus":"trusted", "enabled":true,
                 "handlerType":"command", "async":false, "matcher":null, "timeoutSec":10,
-                "command":"senate hook secret"
+                "command":"my-host hook secret"
             })
         });
         (
@@ -814,8 +817,12 @@ mod tests {
         )
     }
 
+    fn owned(command: &str) -> bool {
+        command.starts_with("my-host hook ")
+    }
+
     fn coverage(expected: &[ExpectedHook], list: &Value) -> HookCoverageState {
-        verify_hook_coverage(list, true, None, expected).overall
+        verify_hook_coverage(list, true, None, expected, &owned).overall
     }
 
     #[test]
@@ -823,10 +830,15 @@ mod tests {
         let (expected, mut list) = fixture([SessionFlags; 3]);
         assert_eq!(coverage(&expected, &list), Verified);
         list["data"][0]["hooks"][0]["eventName"] = json!("SessionStart");
-        let report = verify_hook_coverage(&list, true, None, &expected);
+        let report = verify_hook_coverage(&list, true, None, &expected, &owned);
         assert_eq!(report.overall, Verified);
         assert_eq!(report.events.len(), 3);
-        assert_eq!((report.summary_en(), report.summary_zh()), (None, None));
+        assert!(
+            report
+                .events
+                .iter()
+                .all(|e| e.reason == HookCoverageReason::Verified)
+        );
         assert_eq!(coverage(&[], &list), Unknown);
     }
 
@@ -835,10 +847,10 @@ mod tests {
         let (expected, mut list) = fixture([SessionFlags; 3]);
         list["data"][0]["hooks"] = json!([]);
         list["data"][0]["warnings"] = json!(["secret"]);
-        let report = verify_hook_coverage(&list, true, None, &expected);
+        let report = verify_hook_coverage(&list, true, None, &expected, &owned);
         assert_eq!(report.overall, Missing);
         assert_eq!(report.warnings_count, 1);
-        assert!(report.summary_en().is_some() && report.summary_zh().is_some());
+        assert_eq!(report.events[0].reason.as_str(), "no matching handler");
         assert!(!format!("{report:?}").contains("secret"));
     }
 
@@ -846,7 +858,7 @@ mod tests {
     fn missing_stop_is_reported_by_event() {
         let (expected, mut list) = fixture([SessionFlags; 3]);
         list["data"][0]["hooks"].as_array_mut().unwrap().pop();
-        let report = verify_hook_coverage(&list, true, None, &expected);
+        let report = verify_hook_coverage(&list, true, None, &expected, &owned);
         assert_eq!(report.overall, Missing);
         assert_eq!(report.events[2].event, "Stop");
         assert_eq!(report.events[2].state, Missing);
@@ -928,19 +940,46 @@ mod tests {
     }
 
     #[test]
-    fn only_duplicate_runnable_senate_handlers_conflict() {
+    fn only_duplicate_runnable_owned_handlers_conflict() {
         let (expected, mut list) = fixture([SessionFlags; 3]);
         let mut other = list["data"][0]["hooks"][0].clone();
         other["source"] = "user".into();
-        other["command"] = "echo senate hook".into();
+        other["command"] = "echo my-host hook".into();
         other["currentHash"] = "other".into();
         list["data"][0]["hooks"].as_array_mut().unwrap().push(other);
         assert_eq!(coverage(&expected, &list), Verified);
-        list["data"][0]["hooks"][3]["command"] =
-            r#""C:\Program Files\senate.exe" hook start"#.into();
+        list["data"][0]["hooks"][3]["command"] = "my-host hook start".into();
         assert_eq!(coverage(&expected, &list), Unknown);
         list["data"][0]["hooks"][3]["enabled"] = false.into();
         assert_eq!(coverage(&expected, &list), Verified);
+    }
+
+    #[tokio::test]
+    async fn caller_can_detect_duplicates_without_granting_trust() {
+        let (expected, mut list) = fixture([SessionFlags; 3]);
+        let hooks = list["data"][0]["hooks"].as_array_mut().unwrap();
+        let mut drifted = hooks[0].clone();
+        drifted["source"] = "user".into();
+        drifted["currentHash"] = "changed".into();
+        hooks.push(drifted);
+        let reply = json!({"id":1,"result":list}).to_string();
+        let (mut client, _stream) = peer(&[&reply]).await;
+        assert_eq!(
+            client
+                .check_hook_coverage(None, None, &expected)
+                .await
+                .overall,
+            Verified
+        );
+        let (mut client, _stream) = peer(&[&reply]).await;
+        let report = client
+            .check_hook_coverage_with_owner(None, None, &expected, owned)
+            .await;
+        assert_eq!(report.overall, Unknown);
+        assert_eq!(
+            report.events[0].reason,
+            HookCoverageReason::DuplicateHandlers
+        );
     }
 
     async fn peer(replies: &[&str]) -> (Client, DuplexStream) {
@@ -959,6 +998,32 @@ mod tests {
             head.push(peer.read_u8().await.unwrap());
         }
         (Client { ws, next_id: 1 }, peer)
+    }
+
+    #[tokio::test]
+    async fn resume_rejects_invalid_ids_before_rpc() {
+        let (mut client, _stream) = peer(&[]).await;
+        for id in ["", " ", " thread", "thread ", "a\nb"] {
+            assert!(matches!(
+                client.resume_thread(id, None).await,
+                Err(RpcError::Protocol(_))
+            ));
+        }
+        assert_eq!(client.next_id, 1);
+    }
+
+    #[tokio::test]
+    async fn resume_checks_returned_thread_identity() {
+        for thread in [json!({"id":"secret"}), json!({}), Value::Null] {
+            let reply = json!({"id":1,"result":{"thread":thread}}).to_string();
+            let (mut client, _stream) = peer(&[&reply]).await;
+            assert!(
+                matches!(client.resume_thread("t", None).await, Err(RpcError::Protocol(message))
+                if message == "thread/resume returned a mismatched thread ID")
+            );
+        }
+        let (mut client, _stream) = peer(&[r#"{"id":1,"result":{"thread":{"id":"t"}}}"#]).await;
+        assert!(client.resume_thread("t", None).await.is_ok());
     }
 
     async fn params(peer: &mut DuplexStream) -> Value {
@@ -1014,7 +1079,7 @@ mod tests {
         let (expected, mut list) = fixture([SessionFlags; 3]);
         assert_eq!(coverage(&expected, &json!({})), Unknown);
         let by_cwd = |list: &Value| {
-            verify_hook_coverage(list, false, Some(Path::new("/work")), &expected).overall
+            verify_hook_coverage(list, false, Some(Path::new("/work")), &expected, &owned).overall
         };
         let row = list["data"][0].clone();
         list["data"].as_array_mut().unwrap().push(row);
@@ -1044,8 +1109,14 @@ mod tests {
             list["data"][0]["cwd"] = cwd;
             for thread in [true, false] {
                 assert_eq!(
-                    verify_hook_coverage(&list, thread, Some(Path::new("/work")), &expected)
-                        .overall,
+                    verify_hook_coverage(
+                        &list,
+                        thread,
+                        Some(Path::new("/work")),
+                        &expected,
+                        &owned
+                    )
+                    .overall,
                     Unknown
                 );
             }
@@ -1055,7 +1126,7 @@ mod tests {
             .unwrap()
             .push(json!({"cwd":"/work","hooks":[]}));
         assert_eq!(
-            verify_hook_coverage(&list, false, Some(Path::new("/work")), &expected).overall,
+            verify_hook_coverage(&list, false, Some(Path::new("/work")), &expected, &owned).overall,
             Unknown
         );
     }
@@ -1079,8 +1150,7 @@ mod tests {
         for pin in ["--home '/other instance'", "--home=/different"] {
             let (expected, mut list) = fixture([User; 3]);
             let mut duplicate = list["data"][0]["hooks"][0].clone();
-            duplicate["command"] =
-                format!("/bin/senate {pin} hook session-start --runtime codex").into();
+            duplicate["command"] = format!("my-host hook session-start {pin}").into();
             duplicate["currentHash"] = "different".into();
             duplicate["key"] = "different".into();
             list["data"][0]["hooks"]

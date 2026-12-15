@@ -175,7 +175,8 @@ mod tests {
                 .kill_on_drop(true);
             cmd
         };
-        let required = std::env::var_os("SENATE_REQUIRE_REAL_HARNESSES").is_some_and(|v| v == "1");
+        let required =
+            std::env::var_os("AGENTAMER_REQUIRE_REAL_HARNESSES").is_some_and(|v| v == "1");
         let version = match isolated().arg("--version").output().await {
             Err(e) if !required && e.kind() == std::io::ErrorKind::NotFound => {
                 eprintln!("Skipping real Codex app-server test because codex is absent from PATH");
@@ -260,7 +261,13 @@ mod tests {
             expected_hash: command_hash(label, command, 10),
             timeout_sec: 10,
         });
-        let report = verify_hook_coverage(&reply["result"], false, Some(project.path()), &expected);
+        let report = verify_hook_coverage(
+            &reply["result"],
+            false,
+            Some(project.path()),
+            &expected,
+            &|_| false,
+        );
         assert_eq!(report.overall, HookCoverageState::Verified, "{report:?}");
         let hooks = reply["result"]["data"][0]["hooks"].as_array().unwrap();
         assert!(

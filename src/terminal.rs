@@ -10,8 +10,7 @@ pub mod screen;
 pub mod scroll;
 mod vt;
 
-/// An observation time shared by the host, hooks and daemon on this machine.
-/// A host ID never survives a reboot, so different boots cannot mix times.
+/// Monotonic nanoseconds shared by processes on this machine during one boot.
 #[cfg(unix)]
 pub fn observed_at() -> u64 {
     use rustix::time::{ClockId, clock_gettime};
@@ -41,6 +40,8 @@ pub fn observed_at() -> u64 {
 pub enum Program {
     Idle,
     Working,
+    /// Turn or command completion (e.g. OSC 7501;done or OSC 133;D;0).
+    /// This never establishes task acceptance.
     Done,
     /// Waiting on a person: a permission, a question, a login.
     Blocked,

@@ -1,5 +1,4 @@
-//! Named keys for terminal use: what `senate terminal key` and the
-//! `terminal` tool accept, and the bytes a terminal sends for each.
+//! Named keys and the bytes sent for each by a terminal.
 //!
 //! Keys are written as a space-separated list: `down down enter`,
 //! `ctrl-c`, `esc`, `shift-tab`, `alt-x`, `f5`, or any single character.

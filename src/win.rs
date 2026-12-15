@@ -468,6 +468,11 @@ pub fn processes() -> io::Result<Vec<Entry>> {
         // SAFETY: as above.
         more = unsafe { Process32NextW(snapshot.0, &mut entry) } != 0;
     }
+    // A failed traversal must never be taken as a complete snapshot.
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() != Some(windows_sys::Win32::Foundation::ERROR_NO_MORE_FILES as i32) {
+        return Err(error);
+    }
     Ok(out)
 }
 
@@ -997,7 +1002,7 @@ pub fn any_job_contains_pid<'a>(
     }
     let process = match open(pid) {
         Ok(process) => process,
-        // A higher-IL/foreign process cannot belong to `senated`'s own
+        // A higher-IL/foreign process cannot belong to the host's own
         // Medium-IL hosted Job Objects.
         Err(error) if foreign(&error) => return Ok(false),
         Err(error) => return Err(error),
@@ -1174,7 +1179,7 @@ mod tests {
     fn job_object_with_kill_on_close_terminates_children_on_drop() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let job_name = format!(
-            "Local\\senate-test-job-{}-{}",
+            "Local\\agentamer-test-job-{}-{}",
             std::process::id(),
             dir.path()
                 .file_name()

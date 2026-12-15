@@ -25,11 +25,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{Program, observed_at, screen::Screen};
 
-/// How long the TUI must have written nothing, unless the daemon says
-/// otherwise (`Timing::screen_prompt_quiet`).
+/// Default quiet period before inspecting the screen for prompts.
 pub const QUIET: Duration = Duration::from_secs(15);
 /// How long a quiet screen showing a transient mid-response API error waits
-/// before the host records `api-drop` for the daemon's recovery loop.
+/// before the host records `api-drop` for the caller.
 pub const API_DROP_QUIET: Duration = Duration::from_secs(3);
 /// How often the host looks.
 const EVERY: Duration = Duration::from_millis(500);

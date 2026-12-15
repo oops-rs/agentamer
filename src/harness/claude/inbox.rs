@@ -16,11 +16,11 @@
 //! One JSON object per line. Claude closes a connection that has not sent a
 //! complete line within 30 s, so the connection is opened only once the text
 //! is ready. The inbox refuses bursts and queues at most 50 messages, which is
-//! why the daemon batches and spaces its pushes. After writing, `push` reads
+//! why callers should batch and space pushes. After writing, `push` reads
 //! for [`PushOptions::linger`] (at most [`MAX_REPLY`] bytes) and returns
 //! whatever Claude sent back. Silence is the only reply observed so far; the
-//! format of any other is unknown, so the delivery adapter treats a
-//! non-empty reply as "not delivered" and logs it verbatim.
+//! format of any other is unknown. Treat replies as sensitive and avoid
+//! logging them verbatim.
 //!
 //! Without `"crossSessionInbound": "accept"` in Claude's settings, a message
 //! from a process that is not a child of the session may be held for the

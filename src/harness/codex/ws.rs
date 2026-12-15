@@ -41,7 +41,7 @@ fn seed() -> u64 {
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// Standard base64 with padding.
-pub fn base64(bytes: &[u8]) -> String {
+fn base64(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let b = [
@@ -62,7 +62,7 @@ pub fn base64(bytes: &[u8]) -> String {
 }
 
 /// A client frame: FIN set, masked.
-pub fn client_frame(opcode: u8, payload: &[u8], mask: [u8; 4]) -> Vec<u8> {
+pub(super) fn client_frame(opcode: u8, payload: &[u8], mask: [u8; 4]) -> Vec<u8> {
     let mut out = Vec::with_capacity(payload.len() + 14);
     out.push(0x80 | (opcode & 0x0f));
     let len = payload.len();
@@ -179,13 +179,25 @@ fn closed() -> io::Error {
 }
 
 /// What [`WsReader::next`] read.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Incoming {
     Text(String),
     /// Answer with [`WsWriter::pong`].
     Ping(Vec<u8>),
     /// The server is closing; echo with [`WsWriter::close`] and stop.
     Close(Vec<u8>),
+}
+
+// Even malformed frames can contain credentials or prompts.
+impl std::fmt::Debug for Incoming {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (name, len) = match self {
+            Self::Text(text) => ("Text", text.len()),
+            Self::Ping(bytes) => ("Ping", bytes.len()),
+            Self::Close(bytes) => ("Close", bytes.len()),
+        };
+        f.debug_struct(name).field("bytes", &len).finish()
+    }
 }
 
 /// The receiving half. [`WsReader::next`] keeps a partly read message in
@@ -351,6 +363,12 @@ mod tests {
             assert!(!format!("{error} {error:?}").contains("secret"));
             assert_eq!(error.to_string().contains("403"), status == "403");
         }
+    }
+
+    #[test]
+    fn debug_omits_message_contents() {
+        let frame = Incoming::Text("secret".into());
+        assert!(!format!("{frame:?}").contains("secret"));
     }
 
     #[test]

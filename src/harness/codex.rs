@@ -118,7 +118,7 @@ pub fn codex_trust_keys(cwd: &Path) -> Vec<String> {
 
 /// Build a single TOML inline-table `-c` override (`projects={...}`) for
 /// `codex app-server`. Using one inline-table flag avoids Codex's naive `.`
-/// key splitting (which breaks paths containing `.senate`) and avoids
+/// key splitting (which breaks paths containing `.agentamer`) and avoids
 /// overwriting earlier `-c projects=...` flags.
 pub fn projects_trust_override(cwd: &Path) -> String {
     let entries: Vec<String> = codex_trust_keys(cwd)
@@ -301,18 +301,18 @@ mod tests {
     #[test]
     fn trust_override_round_trips_dots_spaces_quotes_and_windows_verbatim_paths() {
         for (input, expected_clean) in [
-            (r"/work/.senate/sub dir", r"/work/.senate/sub dir"),
+            (r"/work/.agentamer/sub dir", r"/work/.agentamer/sub dir"),
             (
-                r#"/work/with "quotes"/.senate"#,
-                r#"/work/with "quotes"/.senate"#,
+                r#"/work/with "quotes"/.agentamer"#,
+                r#"/work/with "quotes"/.agentamer"#,
             ),
             (
-                r#"\\?\C:\Users\alice\my "repo"\.senate"#,
-                r#"C:\Users\alice\my "repo"\.senate"#,
+                r#"\\?\C:\Users\alice\my "repo"\.agentamer"#,
+                r#"C:\Users\alice\my "repo"\.agentamer"#,
             ),
             (
-                r"\\?\UNC\fileserver\share\.senate\team space",
-                r"\\fileserver\share\.senate\team space",
+                r"\\?\UNC\fileserver\share\.agentamer\team space",
+                r"\\fileserver\share\.agentamer\team space",
             ),
         ] {
             let override_arg = projects_trust_override(Path::new(input));
@@ -336,7 +336,7 @@ mod tests {
     fn trust_override_includes_git_root_and_deduplicates_identical_keys() {
         let dir = tempfile::tempdir().unwrap();
         let base = canonical_plain_path(dir.path());
-        let repo = base.join("my repo").join(".senate.wt");
+        let repo = base.join("my repo").join(".agentamer.wt");
         let nested = repo.join("crates").join("sub dir.v2");
         std::fs::create_dir_all(&nested).unwrap();
         // Worktree-style .git file (also covers .git directory).
@@ -381,7 +381,7 @@ mod tests {
     #[test]
     fn trust_override_includes_both_symlink_and_canonical_real_path() {
         let dir = tempfile::tempdir().unwrap();
-        let real = dir.path().join("real repo").join(".senate");
+        let real = dir.path().join("real repo").join(".agentamer");
         std::fs::create_dir_all(real.join(".git")).unwrap();
         let link = dir.path().join("link-dir");
         std::os::unix::fs::symlink(&real, &link).unwrap();

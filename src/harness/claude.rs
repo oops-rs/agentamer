@@ -39,7 +39,7 @@ pub struct SessionConfig<'a> {
     pub accept_inbound: bool,
     pub lifecycle: &'a [(&'a str, String)],
     pub timeout: u64,
-    /// Per-session settings environment overrides (for example `SENATE_HOME`).
+    /// Per-session settings environment overrides.
     pub env: &'a [(&'a str, &'a str)],
     pub server: Option<super::StdioServer<'a>>,
 }
@@ -51,6 +51,12 @@ pub fn session_with_config(
     dir: &Path,
     config: SessionConfig<'_>,
 ) -> std::io::Result<Launch> {
+    if !super::valid_session_id(id) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid Claude session ID",
+        ));
+    }
     let settings = dir.join("approval-hooks.json");
     let hook = |matcher: &str| {
         serde_json::json!([{
@@ -111,7 +117,7 @@ pub fn session_with_config(
     Ok(cmd)
 }
 
-/// One bounded log line. Runtime tool arguments are untrusted text.
+/// Bounded display text. Tool arguments can still contain secrets.
 pub fn tool_label(tool: &str) -> String {
     let mut chars = tool.chars().filter_map(|c| match c {
         '\u{00ad}'
@@ -137,7 +143,7 @@ pub fn tool_label(tool: &str) -> String {
 }
 
 /// The native approval hook's observations for a hosted Claude session.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum ClaudeApprovalSignal {
     Requested {
@@ -149,6 +155,10 @@ pub enum ClaudeApprovalSignal {
     Pending,
     Finished {
         fingerprint: String,
+        #[serde(default)]
+        failed: bool,
+        #[serde(default)]
+        interrupted: bool,
     },
 }
 
@@ -179,8 +189,91 @@ pub fn approval_signal(hook: &Value) -> Option<ClaudeApprovalSignal> {
             })
         }
         "PostToolUse" | "PostToolUseFailure" => {
-            Some(ClaudeApprovalSignal::Finished { fingerprint })
+            let failed = event == "PostToolUseFailure";
+            Some(ClaudeApprovalSignal::Finished {
+                fingerprint,
+                failed,
+                interrupted: failed
+                    && hook.get("is_interrupt").and_then(Value::as_bool) == Some(true),
+            })
         }
         _ => None,
+    }
+}
+
+impl std::fmt::Debug for ClaudeApprovalSignal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Requested { .. } => "Requested",
+            Self::Pending => "Pending",
+            Self::Finished { .. } => "Finished",
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_session_creates_no_overlay() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        for id in ["", " ", " id", "id ", "a\nb"] {
+            let result = session(Launch::new("fixture"), id, true, dir.path(), "hook");
+            assert!(matches!(result, Err(e) if e.kind() == std::io::ErrorKind::InvalidInput));
+        }
+        assert!(!dir.path().join("approval-hooks.json").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn tool_outcomes_keep_the_same_request_fingerprint() {
+        let mut hook = serde_json::json!({
+            "hook_event_name":"PermissionRequest", "tool_name":"shell", "tool_input":{}
+        });
+        let Some(ClaudeApprovalSignal::Requested { fingerprint, .. }) = approval_signal(&hook)
+        else {
+            panic!("expected request");
+        };
+        for (event, interrupt, failed, interrupted) in [
+            ("PostToolUse", true, false, false),
+            ("PostToolUseFailure", false, true, false),
+            ("PostToolUseFailure", true, true, true),
+        ] {
+            hook["hook_event_name"] = event.into();
+            hook["is_interrupt"] = interrupt.into();
+            assert_eq!(
+                approval_signal(&hook),
+                Some(ClaudeApprovalSignal::Finished {
+                    fingerprint: fingerprint.clone(),
+                    failed,
+                    interrupted
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_completion_defaults_flags_to_false() -> serde_json::Result<()> {
+        let old = r#"{"event":"finished","fingerprint":"abc"}"#;
+        assert_eq!(
+            serde_json::from_str::<ClaudeApprovalSignal>(old)?,
+            ClaudeApprovalSignal::Finished {
+                fingerprint: "abc".into(),
+                failed: false,
+                interrupted: false
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn debug_omits_command_text() {
+        let signal = approval_signal(&serde_json::json!({
+            "hook_event_name":"PermissionRequest", "tool_name":"shell",
+            "tool_input":{"command":"echo secret"}
+        }))
+        .expect("approval");
+        assert!(!format!("{signal:?}").contains("secret"));
     }
 }

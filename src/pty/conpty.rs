@@ -302,7 +302,7 @@ mod imp {
             let (tx, rx) = mpsc::channel(OUTPUT_QUEUE);
             let mut file = File::from(pipe);
             std::thread::Builder::new()
-                .name("senate-conpty-read".into())
+                .name("agentamer-conpty-read".into())
                 .spawn(move || {
                     let mut buf = [0u8; READ_CHUNK];
                     loop {
@@ -407,7 +407,7 @@ mod imp {
             let (exit_tx, exit_rx) = watch::channel(None);
             let handle = Arc::clone(&process);
             std::thread::Builder::new()
-                .name("senate-conpty-wait".into())
+                .name("agentamer-conpty-wait".into())
                 .spawn(move || {
                     let wait =
                         unsafe { WaitForSingleObject(handle.as_raw_handle() as HANDLE, INFINITE) };
@@ -655,7 +655,7 @@ mod tests {
         ];
         let set = vec![
             (OsString::from("term"), OsString::from("xterm-256color")),
-            (OsString::from("SENATE_HOSTED"), OsString::from("yes")),
+            (OsString::from("AGENTAMER_HOSTED"), OsString::from("yes")),
         ];
         let remove = vec![OsString::from("claudecode")];
         let block = build_environment_block(base, &set, &remove).unwrap();
@@ -665,8 +665,8 @@ mod tests {
         assert_eq!(
             vars,
             vec![
+                "AGENTAMER_HOSTED=yes",
                 r"Path=C:\Windows",
-                "SENATE_HOSTED=yes",
                 "term=xterm-256color"
             ]
         );
@@ -690,7 +690,7 @@ mod win_tests {
     #[tokio::test]
     async fn conpty_spawns_reads_output_resizes_and_reports_exit_inside_job() {
         let cmd = Command::new("cmd.exe").args(["/c", "echo hello-conpty"]);
-        let job_name = format!("Local\\senate-conpty-test-{}", std::process::id());
+        let job_name = format!("Local\\agentamer-conpty-test-{}", std::process::id());
         let (mut reader, mut writer, mut child) = spawn(&cmd, 24, 80, Some(&job_name)).unwrap();
 
         let pid = child.id().expect("child pid");

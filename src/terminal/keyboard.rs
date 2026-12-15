@@ -132,7 +132,7 @@ pub fn set_flags(out: &mut Vec<u8>, flags: u16) {
 /// Under a non-Latin layout (Russian, Greek, Hebrew, …) a terminal that
 /// reports alternate keys sends a shortcut by the character the layout
 /// gives its key, and its position on the US layout in the third subfield:
-/// Ctrl+C is `CSI 1089::99;5u`. Senate's shortcuts are known by their ASCII
+/// Ctrl+C is `CSI 1089::99;5u`. Host shortcuts are known by their ASCII
 /// encodings (`CSI 99;5u`). When `key` is a whole `CSI code[:shifted[:base]]
 /// ; mods[:event] [; text] u` with Ctrl or Alt held, a non-ASCII `code` and
 /// an ASCII `base`, this is `CSI base ; mods[:event] u`. Anything else is
