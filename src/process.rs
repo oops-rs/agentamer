@@ -338,6 +338,9 @@ fn count_children(parent: &BoundProcess) -> io::Result<usize> {
     Ok(crate::win::processes()?
         .into_iter()
         .filter(|entry| entry.parent == parent.pid && entry.pid != parent.pid)
+        // An exited child remains in Toolhelp snapshots until its last handle
+        // closes; `win::alive` returns false only on proven termination.
+        .filter(|entry| crate::win::alive(entry.pid))
         // Windows preserves the recorded parent PID after its owner exits.
         // Exclude only proven stale entries, counting inaccessible ones.
         .filter(|entry| !matches!(crate::win::birth(entry.pid), Ok(birth) if birth < parent.birth))
@@ -455,11 +458,23 @@ fn parse_proc_stat(pid: u32, stat: &[u8]) -> io::Result<Process> {
 /// without `.exe`, as the runtimes are named on Unix (`codex`).
 #[cfg(windows)]
 pub fn inspect(pid: u32) -> io::Result<Process> {
+    if !crate::win::alive(pid) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "process has exited",
+        ));
+    }
     let birth = crate::win::birth(pid)?;
     let entry = crate::win::processes()?
         .into_iter()
         .find(|entry| entry.pid == pid)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such process"))?;
+    if !crate::win::alive(pid) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "process has exited",
+        ));
+    }
     let parent_birth = crate::win::birth(entry.parent)
         .ok()
         .filter(|born| *born < birth);
