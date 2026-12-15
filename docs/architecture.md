@@ -50,18 +50,25 @@ authorization. Code that injects context must decide what is safe to disclose.
 A failed resume does not trigger a fresh launch. Claude and agy validate
 hyphenated UUIDs before writing settings. Codex TUI and RPC resume IDs
 contain 1–128 ASCII letters, digits, underscores or hyphens and cannot
-start with a hyphen. A successful RPC requires a result. Thread resume
-requires the exact requested `thread.id`, and turn start and steer require
-a nonempty turn ID from the peer. The host must still verify native
-readiness and identity when using the TUI builder.
+start with a hyphen. A TUI selector can also be a name. Use
+`codex::resume_uuid` for UUID syntax or pass the exact ID from
+`Client::start_thread`. Verify readiness and identity after launch.
+A successful RPC requires a result. Thread resume requires the exact
+requested `thread.id`. Turn start requires `turn.id` and steer accepts
+either `turn.id` or `turnId`. IDs must agree when both appear and must
+contain 1–128 bytes without whitespace or control characters.
 
 Codex trusts the canonical and raw plain paths for the selected workspace
 by default. `codex_trust_keys` and `projects_trust_override` also include
 the nearest enclosing Git root and require prior repository approval.
-Explicit trust keys take precedence over the server's root discovery setting.
-Hook discovery requires a thread or workspace. If a thread query fails with
-an RPC error, the only fallback is the supplied UTF-8 workspace. Treat
-unknown and future coverage states conservatively.
+The workspace must be an existing, canonicalizable absolute directory.
+Explicit trust keys take precedence over the server's root discovery setting
+and must name existing native absolute directories without control characters.
+
+Hook discovery reports its scope. A thread query uses any supplied workspace
+to check the reply. If the query fails, coverage is unknown and the scope is
+unavailable. Omit the thread ID to request workspace coverage separately.
+Only a thread-scoped report can establish coverage for that thread.
 
 ## Runtime evidence
 
@@ -104,9 +111,11 @@ assigned to the job. Named job creation rejects existing objects. Dropping
 a client connection is separate from shutting down that server.
 
 `children_state` checks identity before and after enumeration. macOS uses
-a dynamically sized libproc buffer. Linux treats zombie and dead states as
-exited and unions per-thread child lists only when thread IDs agree before
-and after the scan. Persistent churn fails observation after three attempts.
+a dynamically sized libproc buffer. On Linux a zombie leader proves exit
+only when the kernel reports exactly one thread. Otherwise liveness is
+unknown and child observation fails. Linux unions per-thread child lists
+only when thread IDs agree before and after the scan. Persistent churn
+fails observation after three attempts.
 Windows excludes children proven older than their recorded parent and keeps
 inaccessible candidates. Treat unknown, unsupported or failed observations as
 insufficient evidence for hibernation. Enumeration races with forks and exits,

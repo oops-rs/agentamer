@@ -136,6 +136,9 @@ fn unrepresentable_workspace_never_trusts_a_lossy_path() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join(OsStr::from_bytes(b"work-\xff"));
+    // macOS rejects the byte sequence at directory creation time.
+    #[cfg(target_os = "linux")]
+    std::fs::create_dir(&path).unwrap();
     assert!(
         !harness::codex::codex_trust_keys(&path)
             .iter()

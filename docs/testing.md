@@ -24,6 +24,8 @@ its children, allocate pseudoterminals and bind local Unix sockets on Unix.
 The private-parent fixture uses copies of the test executable so other tests
 cannot change its expected child count. Linux also holds an exited child
 unreaped with `waitid(WNOWAIT)` while checking process and child evidence.
+The Linux tests use `cc -pthread` to build a temporary fixture whose main
+thread calls `pthread_exit` while a worker remains alive.
 
 ## Portable and installed-runtime checks
 

@@ -73,7 +73,8 @@ impl SessionConfig {
         self
     }
 
-    /// Pin exactly the approved absolute paths. An empty list fails at startup.
+    /// Pin the approved directories. Startup requires a nonempty list of
+    /// existing native absolute directories without control characters.
     pub fn trust_keys(&mut self, keys: Vec<String>) -> &mut Self {
         self.trust_keys = Some(keys);
         self

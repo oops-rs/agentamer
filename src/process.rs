@@ -189,7 +189,7 @@ impl BoundProcess {
     /// Observe direct children, checking boot and process identity on both sides.
     pub fn children_state(&self) -> ChildState {
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-        return self.children_given(count_children);
+        return self.children_given(inspect, count_children);
         #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         ChildState::Unsupported
     }
@@ -200,33 +200,37 @@ impl BoundProcess {
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-    fn children_given(&self, enumerate: impl FnOnce(&Self) -> io::Result<usize>) -> ChildState {
+    fn children_given(
+        &self,
+        inspect: impl Fn(u32) -> io::Result<Process>,
+        enumerate: impl FnOnce(&Self) -> io::Result<usize>,
+    ) -> ChildState {
         use ChildState::*;
-        match boot_id() {
-            Err(e) => return ObservationFailed(e.kind()),
-            Ok(boot) if boot != self.boot => return Exited,
-            Ok(_) => {}
+        let check = || {
+            match boot_id() {
+                Err(e) => return Err(ObservationFailed(e.kind())),
+                Ok(boot) if boot != self.boot => return Err(Exited),
+                Ok(_) => {}
+            }
+            match inspect(self.pid) {
+                Ok(process) if process.identity.birth != self.birth => Err(Reused),
+                Err(_) if !pid_alive(self.pid) => Err(Exited),
+                Err(e) => Err(ObservationFailed(e.kind())),
+                Ok(_) => Ok(()),
+            }
+        };
+        if let Err(state) = check() {
+            return state;
         }
-        match inspect(self.pid) {
-            Ok(process) if process.identity.birth != self.birth => return Reused,
-            Err(_) if !pid_alive(self.pid) => return Exited,
-            Err(e) => return ObservationFailed(e.kind()),
-            Ok(_) => {}
-        }
-
         // Even a failed read may be explained by the parent disappearing.
         let count = enumerate(self);
-        match self.liveness() {
-            Some(true) => match count {
-                Ok(0) => Childless,
-                Ok(n) => HasChildren(n),
-                Err(e) => ObservationFailed(e.kind()),
-            },
-            Some(false) => match inspect(self.pid) {
-                Ok(process) if process.identity.birth != self.birth => Reused,
-                _ => Exited,
-            },
-            None => ObservationFailed(io::ErrorKind::Other),
+        if let Err(state) = check() {
+            return state;
+        }
+        match count {
+            Ok(0) => Childless,
+            Ok(n) => HasChildren(n),
+            Err(e) => ObservationFailed(e.kind()),
         }
     }
 }
@@ -404,26 +408,39 @@ fn parse_proc_stat(pid: u32, stat: &[u8]) -> io::Result<Process> {
     let name = stat.get(start + 1..end).ok_or_else(invalid)?;
     let fields = std::str::from_utf8(&stat[end + 1..]).map_err(|_| invalid())?;
     let mut fields = fields.split_ascii_whitespace();
-    // After the final ')' the first field is state (#3). Parent PID is
-    // field #4 and the process start time is field #22.
-    match fields.next() {
-        Some("Z" | "X" | "x") => {
+    // After comm, read state (#3), ppid (#4), num_threads (#20) and starttime (#22).
+    let state = fields.next().filter(|s| s.len() == 1).ok_or_else(invalid)?;
+    let parent_pid = fields
+        .next()
+        .ok_or_else(invalid)?
+        .parse::<u32>()
+        .map_err(|_| invalid())?;
+    let num_threads = fields
+        .nth(15)
+        .ok_or_else(invalid)?
+        .parse::<u64>()
+        .map_err(|_| invalid())?;
+    let birth = fields
+        .nth(1)
+        .ok_or_else(invalid)?
+        .parse::<u64>()
+        .map_err(|_| invalid())?;
+    // pthread_exit can leave a zombie leader while other threads still run.
+    match state {
+        "Z" if num_threads != 1 => {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "thread-group leader exited while threads remain",
+            ));
+        }
+        "Z" | "X" | "x" => {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 "process has exited",
             ));
         }
-        Some(state) if state.len() == 1 => {}
-        _ => return Err(invalid()),
+        _ => {}
     }
-    let parent_pid = fields.next().and_then(|field| field.parse::<u32>().ok());
-    let birth = fields.nth(17).and_then(|field| field.parse::<u64>().ok());
-    let (Some(parent_pid), Some(birth)) = (parent_pid, birth) else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid process stat",
-        ));
-    };
     Ok(Process {
         identity: ProcessIdentity { pid, birth },
         parent_pid,
@@ -696,6 +713,11 @@ pub fn pid_alive(pid: u32) -> bool {
     crate::win::alive(pid)
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn proc_stat_alive(pid: u32, stat: &[u8]) -> bool {
+    !matches!(parse_proc_stat(pid, stat), Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
 /// Whether a process with this pid exists (it may belong to another user).
 #[cfg(unix)]
 #[allow(unsafe_code)]
@@ -710,7 +732,7 @@ pub fn pid_alive(pid: u32) -> bool {
     // hidden, retain the existence probe so lack of access cannot prove exit.
     #[cfg(target_os = "linux")]
     if let Ok(stat) = std::fs::read(format!("/proc/{pid}/stat")) {
-        return !matches!(parse_proc_stat(pid as u32, &stat), Err(e) if e.kind() == io::ErrorKind::NotFound);
+        return proc_stat_alive(pid as u32, &stat);
     }
     // SAFETY: kill(2) with signal 0 sends nothing; it only checks that the
     // process exists and may be signalled. It reads and writes no memory of
@@ -933,7 +955,7 @@ mod child_tests {
     #[test]
     fn proc_state_follows_the_last_parenthesis() -> io::Result<()> {
         for state in ["R", "S", "Z", "X", "x"] {
-            let stat = format!("7 (worker (1) Z) {state} 5 {}42", "0 ".repeat(17));
+            let stat = format!("7 (worker (1) Z) {state} 5 {}1 0 42", "0 ".repeat(15));
             let result = parse_proc_stat(7, stat.as_bytes());
             if matches!(state, "R" | "S") {
                 let process = result?;
@@ -944,6 +966,65 @@ mod child_tests {
                 assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::NotFound));
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn zombie_leader_requires_a_final_thread_count() -> io::Result<()> {
+        use io::ErrorKind::{NotFound, WouldBlock};
+        for (threads, kind, live, children) in [
+            (1, NotFound, Some(false), ChildState::Exited),
+            (
+                2,
+                WouldBlock,
+                None,
+                ChildState::ObservationFailed(WouldBlock),
+            ),
+            (
+                0,
+                WouldBlock,
+                None,
+                ChildState::ObservationFailed(WouldBlock),
+            ),
+        ] {
+            // Reproduce the Linux PID probe on every host using a known
+            // absent PID or the test process for the second existence check.
+            let pid = if threads == 1 { 0 } else { std::process::id() };
+            let stat = format!("{pid} (leader) Z 5 {}{threads} 0 42", "0 ".repeat(15));
+            let read = |pid| parse_proc_stat(pid, stat.as_bytes());
+            assert_eq!(read(pid).unwrap_err().kind(), kind);
+            assert_eq!(proc_stat_alive(pid, stat.as_bytes()), pid_alive(pid));
+            let bound = BoundProcess::capture(ProcessIdentity { pid, birth: 42 })?;
+            assert_eq!(
+                bound.liveness_given(boot_id(), || read(pid).map(|p| p.identity)),
+                live
+            );
+            assert_eq!(bound.children_given(read, |_| unreachable!()), children);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn leader_exit_during_child_scan_invalidates_an_empty_snapshot() -> io::Result<()> {
+        let pid = std::process::id();
+        let bound = BoundProcess::capture(inspect(pid)?.identity)?;
+        let scanned = std::cell::Cell::new(false);
+        let state = bound.children_given(
+            |pid| {
+                if scanned.get() {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                inspect(pid)
+            },
+            |_| {
+                scanned.set(true);
+                Ok(0)
+            },
+        );
+        assert_eq!(
+            state,
+            ChildState::ObservationFailed(io::ErrorKind::WouldBlock)
+        );
         Ok(())
     }
 
@@ -988,6 +1069,72 @@ mod child_tests {
             .unwrap_err()
             .kind(),
             io::ErrorKind::PermissionDenied
+        );
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn zombie_leader_with_a_live_worker_is_indeterminate() -> io::Result<()> {
+        use std::io::Write;
+        use std::time::{Duration, Instant};
+
+        // Use a native main thread: libtest runs tests on worker threads and
+        // libc's pthread_exit must not unwind through Rust stack frames.
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("leader.c");
+        let exe = dir.path().join("leader");
+        std::fs::write(
+            &source,
+            r#"
+            #include <pthread.h>
+            #include <unistd.h>
+            static void *worker(void *arg) {
+                char byte;
+                read(STDIN_FILENO, &byte, 1);
+                return NULL;
+            }
+            int main(void) {
+                char byte;
+                pthread_t thread;
+                if (read(STDIN_FILENO, &byte, 1) != 1) return 1;
+                if (pthread_create(&thread, NULL, worker, NULL)) return 2;
+                pthread_exit(NULL);
+            }
+        "#,
+        )?;
+        assert!(
+            Command::new("cc")
+                .arg("-pthread")
+                .arg(source)
+                .arg("-o")
+                .arg(&exe)
+                .status()?
+                .success()
+        );
+        let mut child = Command::new(exe).stdin(Stdio::piped()).spawn()?;
+        let pid = child.id();
+        let bound = BoundProcess::capture(inspect(pid)?.identity)?;
+        child.stdin.as_mut().unwrap().write_all(b"x")?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let result = loop {
+            let result = inspect(pid);
+            if result.is_err() || Instant::now() >= deadline {
+                break result;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let observed = (pid_alive(pid), bound.liveness(), bound.children_state());
+        // Child::wait closes stdin, allowing the worker to exit.
+        assert!(child.wait()?.success());
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(
+            observed,
+            (
+                true,
+                None,
+                ChildState::ObservationFailed(io::ErrorKind::WouldBlock)
+            )
         );
         Ok(())
     }
@@ -1080,7 +1227,7 @@ mod child_tests {
     fn exit_during_enumeration_invalidates_an_empty_snapshot() -> io::Result<()> {
         let mut child = fixture("leaf")?;
         let bound = BoundProcess::capture(inspect(child.id())?.identity)?;
-        let state = bound.children_given(|_| {
+        let state = bound.children_given(inspect, |_| {
             assert!(child.wait()?.success());
             Ok(0)
         });
@@ -1092,7 +1239,7 @@ mod child_tests {
     #[test]
     fn changed_identity_and_observation_failure_are_not_childless() -> io::Result<()> {
         let mut bound = BoundProcess::capture(inspect(std::process::id())?.identity)?;
-        let failed = bound.children_given(|_| Err(io::ErrorKind::PermissionDenied.into()));
+        let failed = bound.children_given(inspect, |_| Err(io::ErrorKind::PermissionDenied.into()));
         assert_eq!(
             failed,
             ChildState::ObservationFailed(io::ErrorKind::PermissionDenied)

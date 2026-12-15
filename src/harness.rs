@@ -47,7 +47,6 @@ pub fn command(program: &Path, cwd: &Path, scheme: Scheme) -> Launch {
         .utf8_locale()
 }
 
-#[cfg(any(feature = "claude", feature = "agy"))]
 fn valid_uuid(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(i, b)| {

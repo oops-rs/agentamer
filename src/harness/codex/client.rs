@@ -285,8 +285,19 @@ pub struct EventHookCoverage {
     pub reason: HookCoverageReason,
 }
 
+/// What the server's hook listing covered. Workspace results cannot
+/// establish which hooks are active for a particular thread.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookCoverageScope {
+    Unavailable,
+    Thread,
+    Workspace,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HookCoverageReport {
+    pub scope: HookCoverageScope,
     pub overall: HookCoverageState,
     pub events: Vec<EventHookCoverage>,
     pub warnings_count: usize,
@@ -295,6 +306,7 @@ pub struct HookCoverageReport {
 impl HookCoverageReport {
     fn unknown(expected: &[ExpectedHook]) -> Self {
         Self {
+            scope: HookCoverageScope::Unavailable,
             overall: HookCoverageState::Unknown,
             events: expected
                 .iter()
@@ -457,6 +469,11 @@ pub(super) fn verify_hook_coverage(
         .map(|hook| check_event(hook, hooks, is_owned_command))
         .collect();
     HookCoverageReport {
+        scope: if by_thread {
+            HookCoverageScope::Thread
+        } else {
+            HookCoverageScope::Workspace
+        },
         overall: events.iter().map(|e| e.state).max().unwrap_or(Unknown),
         events,
         warnings_count: row["warnings"].as_array().map_or(0, Vec::len),
@@ -525,8 +542,10 @@ impl Client {
         }
     }
 
-    /// Best-effort diagnostics on a dedicated connection. Discard the
-    /// connection after a timeout since a write may have been interrupted.
+    /// Best-effort diagnostics on a dedicated connection. With a thread ID,
+    /// only query that thread and use any supplied cwd to check the reply.
+    /// Pass no thread ID to query workspace coverage separately.
+    /// Discard the connection after a timeout since a write may have been interrupted.
     pub async fn check_hook_coverage(
         &mut self,
         thread_id: Option<&str>,
@@ -550,29 +569,25 @@ impl Client {
     where
         F: Fn(&str) -> bool,
     {
-        if thread_id == Some("") || (thread_id.is_none() && cwd.is_none()) {
-            return HookCoverageReport::unknown(expected);
-        }
-        let query = async {
-            if let Some(id) = thread_id {
-                match self.request("hooks/list", id, json!({"threadId":id})).await {
-                    Ok(result) => return Ok((result, true)),
-                    Err(RpcError::Rpc { .. } | RpcError::NotLoaded(_)) => {}
-                    Err(error) => return Err(error),
-                }
+        let params = match thread_id {
+            Some(id) if super::valid_session_id(id) => json!({"threadId":id}),
+            Some(_) => return HookCoverageReport::unknown(expected),
+            None => {
+                let Some(dir) = cwd.and_then(Path::to_str).filter(|dir| !dir.is_empty()) else {
+                    return HookCoverageReport::unknown(expected);
+                };
+                json!({"cwds":[dir]})
             }
-            let dir = cwd
-                .and_then(Path::to_str)
-                .filter(|dir| !dir.is_empty())
-                .ok_or_else(|| RpcError::Protocol("hooks/list requires a workspace".into()))?;
-            self.request("hooks/list", "", json!({"cwds":[dir]}))
-                .await
-                .map(|result| (result, false))
         };
+        let query = self.request("hooks/list", thread_id.unwrap_or_default(), params);
         match tokio::time::timeout(Duration::from_secs(3), query).await {
-            Ok(Ok((result, by_thread))) => {
-                verify_hook_coverage(&result, by_thread, cwd, expected, &is_owned_command)
-            }
+            Ok(Ok(result)) => verify_hook_coverage(
+                &result,
+                thread_id.is_some(),
+                cwd,
+                expected,
+                &is_owned_command,
+            ),
             Ok(Err(_)) => HookCoverageReport::unknown(expected),
             Err(_) => {
                 tracing::debug!("Codex hook discovery timed out, discard the connection");
@@ -652,9 +667,9 @@ impl Client {
         let id = result
             .pointer("/thread/id")
             .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
+            .filter(|id| super::valid_session_id(id))
             .map(str::to_owned)
-            .ok_or_else(|| RpcError::Protocol("thread/start returned no thread ID".into()))?;
+            .ok_or_else(|| RpcError::Protocol("thread/start returned no valid thread ID".into()))?;
 
         Ok((id, result))
     }
@@ -804,11 +819,12 @@ impl Client {
                 json!({"threadId": thread, "input": [{"type": "text", "text": text}]}),
             )
             .await?;
-        r.pointer("/turn/id")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned)
-            .ok_or_else(|| RpcError::Protocol("turn/start returned no turn ID".into()))
+        if r.pointer("/turn/id").is_none() {
+            return Err(RpcError::Protocol(
+                "turn/start returned no nested turn ID".into(),
+            ));
+        }
+        returned_turn_id(&r)
     }
 
     pub async fn turn_steer(
@@ -828,14 +844,33 @@ impl Client {
                 }),
             )
             .await?;
-        [r.get("turnId"), r.pointer("/turn/id")]
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .find(|id| !id.is_empty())
-            .map(str::to_owned)
-            .ok_or_else(|| RpcError::Protocol("turn/steer returned no turn ID".into()))
+        returned_turn_id(&r)
     }
+}
+
+fn valid_turn_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id.trim() == id
+        && !id.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+fn returned_turn_id(result: &Value) -> Result<String, RpcError> {
+    let nested = result.pointer("/turn/id");
+    let flat = result.get("turnId");
+    // Compare before converting to strings so a malformed field cannot
+    // be discarded in favor of a valid one.
+    if let (Some(a), Some(b)) = (nested, flat)
+        && a != b
+    {
+        return Err(RpcError::Protocol("conflicting turn IDs".into()));
+    }
+    nested
+        .or(flat)
+        .and_then(Value::as_str)
+        .filter(|id| valid_turn_id(id))
+        .map(str::to_owned)
+        .ok_or_else(|| RpcError::Protocol("missing or invalid turn ID".into()))
 }
 
 #[cfg(test)]
@@ -1088,6 +1123,14 @@ mod tests {
             json!({}),
             json!({"turnId":"","turn":{"id":""}}),
             json!({"turnId":1,"turn":{"id":1}}),
+            json!({"turn":{"id":"\t"}}),
+            json!({"turn":{"id":"a b"}}),
+            json!({"turn":{"id":"a\0b"}}),
+            json!({"turn":{"id":"a".repeat(129)}}),
+            json!({"turnId":"  ","turn":{"id":"t2"}}),
+            json!({"turnId":123,"turn":{"id":"t2"}}),
+            json!({"turnId":"t2","turn":{"id":null}}),
+            json!({"turnId":"t1","turn":{"id":"t2"}}),
         ] {
             let reply = json!({"id":1,"result":result}).to_string();
             let (mut client, _stream) = peer(&[&reply]).await;
@@ -1109,9 +1152,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn start_requires_a_valid_nested_id() {
+        for id in [" ", "a\tb", "-flag", "a/b", &"x".repeat(129)] {
+            let reply = json!({"id":1,"result":{"thread":{"id":id}}}).to_string();
+            let (mut client, _stream) = peer(&[&reply]).await;
+            assert!(matches!(
+                client.start_thread(Path::new("/work"), None).await,
+                Err(RpcError::Protocol(_))
+            ));
+        }
+        let (mut client, _stream) = peer(&[r#"{"id":1,"result":{"turnId":"a"}}"#]).await;
+        assert!(matches!(
+            client.turn_start("t", "hi").await,
+            Err(RpcError::Protocol(_))
+        ));
+    }
+
+    #[tokio::test]
     async fn turn_ids_come_from_the_peer() {
         let (mut client, _stream) = peer(&[
-            r#"{"id":1,"result":{"turn":{"id":"a"}}}"#,
+            r#"{"id":1,"result":{"turn":{"id":"a"},"turnId":"a"}}"#,
             r#"{"id":2,"result":{"turnId":"b"}}"#,
             r#"{"id":3,"result":{"turn":{"id":"c"}}}"#,
         ])
@@ -1166,7 +1226,11 @@ mod tests {
             r#"{"id":1,"error":{"message":"thread not found"}}"#,
         ] {
             let (mut client, _stream) = peer(&[error, &reply]).await;
-            for (id, cwd) in [(None, None), (Some(""), Some(Path::new("/work")))] {
+            for (id, cwd) in [
+                (None, None),
+                (Some(""), Some(Path::new("/work"))),
+                (Some("bad id"), Some(Path::new("/work"))),
+            ] {
                 assert_eq!(
                     client.check_hook_coverage(id, cwd, &expected).await.overall,
                     Unknown
@@ -1185,16 +1249,56 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn thread_rpc_error_falls_back_to_requested_cwd() {
+    async fn thread_errors_never_substitute_workspace_coverage() {
         let (expected, list) = fixture([SessionFlags; 3]);
         let reply = json!({"id":2,"result":list}).to_string();
-        let (mut client, mut stream) = peer(&[r#"{"id":1,"error":{"code":-32602}}"#, &reply]).await;
-        let report = client
-            .check_hook_coverage(Some("tid"), Some(Path::new("/work")), &expected)
-            .await;
-        assert_eq!(report.overall, Verified);
-        assert_eq!(params(&mut stream).await, json!({"threadId":"tid"}));
-        assert_eq!(params(&mut stream).await, json!({"cwds":["/work"]}));
+        let cwd = Some(Path::new("/work"));
+        for error in [
+            r#"{"id":1,"error":{"code":-32602}}"#,
+            r#"{"id":1,"error":{"message":"thread not loaded"}}"#,
+        ] {
+            let (mut client, mut stream) = peer(&[error, &reply]).await;
+            let report = client
+                .check_hook_coverage(Some("missing"), cwd, &expected)
+                .await;
+            assert_eq!(report.overall, Unknown);
+            assert_eq!(report.scope, HookCoverageScope::Unavailable);
+            assert_eq!(client.next_id, 2);
+            assert_eq!(params(&mut stream).await, json!({"threadId":"missing"}));
+
+            let report = client.check_hook_coverage(None, cwd, &expected).await;
+            assert_eq!(report.overall, Verified);
+            assert_eq!(report.scope, HookCoverageScope::Workspace);
+            assert_eq!(params(&mut stream).await, json!({"cwds":["/work"]}));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn thread_coverage_checks_cwd_and_timeout() {
+        let (expected, list) = fixture([SessionFlags; 3]);
+        let reply = json!({"id":1,"result":list}).to_string();
+        for (replies, cwd, overall, scope) in [
+            (
+                vec![reply.as_str()],
+                "/work",
+                Verified,
+                HookCoverageScope::Thread,
+            ),
+            (
+                vec![reply.as_str()],
+                "/other",
+                Unknown,
+                HookCoverageScope::Unavailable,
+            ),
+            (vec![], "/work", Unknown, HookCoverageScope::Unavailable),
+        ] {
+            let (mut client, mut stream) = peer(&replies).await;
+            let report = client
+                .check_hook_coverage(Some("t"), Some(Path::new(cwd)), &expected)
+                .await;
+            assert_eq!((report.overall, report.scope), (overall, scope));
+            assert_eq!(params(&mut stream).await, json!({"threadId":"t"}));
+        }
     }
 
     #[test]

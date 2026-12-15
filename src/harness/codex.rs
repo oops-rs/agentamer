@@ -100,45 +100,26 @@ fn push_unique(keys: &mut Vec<String>, candidate: PathBuf) {
     }
 }
 
-// Trust overrides can be prepared on a different platform. Never resolve a
-// foreign absolute path relative to the current process working directory.
-fn absolute_workspace(path: &Path) -> bool {
-    if path.is_absolute() {
-        return true;
-    }
-    let plain = strip_verbatim_path(path);
-    let Some(text) = plain.to_str() else {
-        return false;
-    };
-    if let Some(unc) = text.strip_prefix(r"\\") {
-        let mut parts = unc.split(['\\', '/']);
-        return parts
-            .next()
-            .is_some_and(|part| !part.is_empty() && part != ".")
-            && parts.next().is_some_and(|part| !part.is_empty());
-    }
-    text.starts_with('/')
-        || matches!(text.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic())
-}
-
 fn workspace_path(cwd: &Path) -> io::Result<PathBuf> {
-    if !absolute_workspace(cwd) {
+    if !cwd.is_absolute() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "Codex workspace must be absolute",
         ));
     }
-    Ok(if cwd.is_absolute() {
-        canonical_plain_path(cwd)
-    } else {
-        strip_verbatim_path(cwd)
-    })
+    let canonical = std::fs::canonicalize(cwd)?;
+    if !std::fs::metadata(&canonical)?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Codex workspace must be a directory",
+        ));
+    }
+    Ok(strip_verbatim_path(&canonical))
 }
 
-fn workspace_keys(cwd: &Path, include_root: bool) -> io::Result<Vec<String>> {
-    let canonical = workspace_path(cwd)?;
+fn workspace_keys(cwd: &Path, canonical: &Path, include_root: bool) -> io::Result<Vec<String>> {
     let mut keys = Vec::with_capacity(3);
-    push_unique(&mut keys, canonical.clone());
+    push_unique(&mut keys, canonical.to_owned());
     push_unique(&mut keys, strip_verbatim_path(cwd));
     if keys.is_empty() {
         return Err(io::Error::new(
@@ -147,29 +128,30 @@ fn workspace_keys(cwd: &Path, include_root: bool) -> io::Result<Vec<String>> {
         ));
     }
     if include_root
-        && canonical.is_absolute()
         && let Some(root) = canonical
             .ancestors()
             .find(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())
     {
-        push_unique(&mut keys, canonical_plain_path(root));
+        push_unique(&mut keys, root.to_owned());
     }
     Ok(keys)
 }
 
-/// Only the canonical and raw plain paths for the approved absolute cwd.
+/// Only the canonical and raw plain paths for the approved existing absolute directory.
 pub fn codex_cwd_trust_keys(cwd: &Path) -> io::Result<Vec<String>> {
-    workspace_keys(cwd, false)
+    workspace_keys(cwd, &workspace_path(cwd)?, false)
 }
 
 /// Trust cwd and its enclosing Git root. Use only after approving the
-/// repository root. Relative workspaces return no keys.
+/// repository root. Invalid or missing directories return no keys.
 pub fn codex_trust_keys(cwd: &Path) -> Vec<String> {
-    workspace_keys(cwd, true).unwrap_or_default()
+    workspace_path(cwd)
+        .and_then(|path| workspace_keys(cwd, &path, true))
+        .unwrap_or_default()
 }
 
 /// Trust cwd and the enclosing Git root only when both are approved.
-/// Relative workspaces produce an empty projects table.
+/// Invalid or missing directories produce an empty projects table.
 pub fn projects_trust_override(cwd: &Path) -> String {
     projects_trust_override_for_keys(&codex_trust_keys(cwd))
 }
@@ -189,14 +171,32 @@ pub fn projects_trust_override_for_keys(keys: &[String]) -> String {
     format!("projects={{{}}}", entries.join(","))
 }
 
-fn checked_trust_override(keys: &[String]) -> io::Result<String> {
-    if keys.is_empty() || keys.iter().any(|key| !absolute_workspace(Path::new(key))) {
+fn launch_workspace(
+    cwd: &Path,
+    explicit: Option<&[String]>,
+    include_root: bool,
+) -> io::Result<(PathBuf, String)> {
+    let canonical = workspace_path(cwd)?;
+    let derived;
+    let keys = match explicit {
+        Some(keys) => keys,
+        None => {
+            derived = workspace_keys(cwd, &canonical, include_root)?;
+            &derived
+        }
+    };
+    if keys.is_empty()
+        || keys.iter().any(|key| {
+            let path = Path::new(key);
+            key.chars().any(char::is_control) || !path.is_absolute() || !path.is_dir()
+        })
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Codex requires absolute trust keys",
+            "Codex trust keys must name existing absolute directories without control characters",
         ));
     }
-    Ok(projects_trust_override_for_keys(keys))
+    Ok((canonical, projects_trust_override_for_keys(keys)))
 }
 
 fn app_server_args(digest: &str, trust: String) -> Vec<String> {
@@ -219,16 +219,7 @@ fn server_command(
     digest: &str,
     config: &SessionConfig,
 ) -> io::Result<Command> {
-    if !cwd.is_absolute() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "app-server requires a native absolute workspace",
-        ));
-    }
-    let trust = match &config.trust_keys {
-        Some(keys) => checked_trust_override(keys)?,
-        None => projects_trust_override_for_keys(&workspace_keys(cwd, config.trust_git_root)?),
-    };
+    let (cwd, trust) = launch_workspace(cwd, config.trust_keys.as_deref(), config.trust_git_root)?;
     let mut cmd = background_command(program);
     #[cfg(windows)]
     {
@@ -242,7 +233,7 @@ fn server_command(
                 .overrides()
                 .flat_map(|value| ["-c".to_owned(), value]),
         )
-        .current_dir(canonical_plain_path(cwd));
+        .current_dir(cwd);
     Ok(cmd)
 }
 
@@ -255,8 +246,34 @@ fn valid_session_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-/// Connect the TUI to a preselected app-server thread. Token material
-/// travels only in the named environment variable. Trust only cwd by default.
+/// Check hyphenated UUID syntax only. This cannot prove which thread Codex selected.
+pub fn valid_uuid(id: &str) -> bool {
+    super::valid_uuid(id)
+}
+
+/// Like [resume], requiring a hyphenated UUID instead of an arbitrary thread key.
+pub fn resume_uuid(
+    cmd: Launch,
+    cwd: &Path,
+    remote: &str,
+    id: &str,
+    auth: Option<(&str, &str)>,
+) -> io::Result<Launch> {
+    if !valid_uuid(id) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a Codex UUID",
+        ));
+    }
+    resume(cmd, cwd, remote, id, auth)
+}
+
+/// Connect the TUI using an opaque Codex selector (UUID or thread key).
+/// Flags, paths, whitespace and control characters are rejected, but a name
+/// can still be a valid selector. Use [resume_uuid] for UUID syntax or pass
+/// the exact ID from [client::Client::start_thread] and verify the selected
+/// thread after launch. Only the existing absolute cwd is trusted by default.
+/// Token material travels only in the named environment variable.
 pub fn resume(
     cmd: Launch,
     cwd: &Path,
@@ -264,10 +281,14 @@ pub fn resume(
     id: &str,
     auth: Option<(&str, &str)>,
 ) -> io::Result<Launch> {
-    resume_with_trust(cmd, cwd, remote, id, auth, &codex_cwd_trust_keys(cwd)?)
+    resume_inner(cmd, cwd, remote, id, auth, None)
 }
 
-/// Connect using a nonempty list of explicitly approved absolute project keys.
+/// Like [resume], with a nonempty list of approved existing absolute directories.
+/// The selector accepts UUIDs and opaque thread keys, excluding flags, paths,
+/// whitespace and control characters. Check [valid_uuid] for UUID syntax or
+/// use the exact ID from [client::Client::start_thread]. Verify the selected
+/// thread after launch before relying on its identity.
 pub fn resume_with_trust(
     cmd: Launch,
     cwd: &Path,
@@ -276,14 +297,24 @@ pub fn resume_with_trust(
     auth: Option<(&str, &str)>,
     trust_keys: &[String],
 ) -> io::Result<Launch> {
+    resume_inner(cmd, cwd, remote, id, auth, Some(trust_keys))
+}
+
+fn resume_inner(
+    cmd: Launch,
+    cwd: &Path,
+    remote: &str,
+    id: &str,
+    auth: Option<(&str, &str)>,
+    trust_keys: Option<&[String]>,
+) -> io::Result<Launch> {
     if !valid_session_id(id) || remote.trim().is_empty() || remote.chars().any(char::is_control) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid Codex session ID or remote",
         ));
     }
-    let cwd = workspace_path(cwd)?;
-    let trust = checked_trust_override(trust_keys)?;
+    let (cwd, trust) = launch_workspace(cwd, trust_keys, false)?;
     let cmd = cmd.args(["resume", "--remote", remote]);
     let cmd = match auth {
         Some((name, token)) => cmd.args(["--remote-auth-token-env", name]).env(name, token),
@@ -468,14 +499,60 @@ mod tests {
             None,
             &["work".into()],
         ));
-        for path in [
-            r"C:\work",
-            r"\\?\C:\Users\alice\.agentamer",
-            r"\\server\share\work",
-            r"\\?\UNC\server\share\work",
+        let uuid = "01234567-89ab-cdef-0123-456789abcdef";
+        assert!(resume_uuid(cmd(), cwd, remote, uuid, None).is_ok());
+        assert!(resume(cmd(), cwd, remote, "a_b-1", None).is_ok());
+        invalid(resume_uuid(cmd(), cwd, remote, "a_b-1", None));
+    }
+
+    #[test]
+    fn workspace_and_explicit_keys_must_be_native_directories() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let cwd = dir.path();
+        let file = cwd.join("file");
+        std::fs::write(&file, "")?;
+        let approved = codex_cwd_trust_keys(cwd)?;
+        let cmd = || Launch::new("fixture");
+        let server = |cwd: &Path, keys| {
+            server_command(
+                Path::new("fixture"),
+                cwd,
+                "digest",
+                SessionConfig::default().trust_keys(keys),
+            )
+        };
+        for invalid in [
+            file,
+            cwd.join("missing"),
+            PathBuf::from("relative"),
+            #[cfg(unix)]
+            PathBuf::from(r"C:\work"),
+            #[cfg(unix)]
+            PathBuf::from(r"\\server\share\work"),
+            #[cfg(windows)]
+            PathBuf::from("/work"),
         ] {
-            assert!(resume(cmd(), Path::new(path), remote, "a_b-1", None).is_ok());
+            assert!(codex_cwd_trust_keys(&invalid).is_err());
+            assert!(codex_trust_keys(&invalid).is_empty());
+            assert_eq!(projects_trust_override(&invalid), "projects={}");
+            assert!(resume(cmd(), &invalid, "ws://host", "t", None).is_err());
+            assert!(resume_with_trust(cmd(), &invalid, "ws://host", "t", None, &approved).is_err());
+            assert!(server(&invalid, approved.clone()).is_err());
+
+            let mut keys = approved.clone();
+            keys.push(invalid.to_str().unwrap().into());
+            assert!(resume_with_trust(cmd(), cwd, "ws://host", "t", None, &keys).is_err());
+            assert!(server(cwd, keys).is_err());
         }
+        #[cfg(unix)]
+        {
+            let control = cwd.join("a\nb");
+            std::fs::create_dir(&control)?;
+            let keys = vec![control.to_str().unwrap().to_owned()];
+            assert!(resume_with_trust(cmd(), cwd, "ws://host", "t", None, &keys).is_err());
+            assert!(server(cwd, keys).is_err());
+        }
+        Ok(())
     }
 
     #[test]
@@ -581,7 +658,9 @@ mod tests {
                 r"\\fileserver\share\.agentamer\team space",
             ),
         ] {
-            let override_arg = projects_trust_override(Path::new(input));
+            let plain = strip_verbatim_path(Path::new(input));
+            assert_eq!(plain, Path::new(expected_clean));
+            let override_arg = projects_trust_override_for_keys(&[plain.to_str().unwrap().into()]);
             let parsed = parse_projects_override(&override_arg);
             assert_eq!(
                 parsed.get(expected_clean).map(String::as_str),
