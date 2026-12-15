@@ -12,7 +12,7 @@ export CARGO_NET_OFFLINE=true
 unset CARGO_TARGET_DIR
 
 cargo package --locked --no-verify --target-dir "$tmp/pkg"
-tar -xzf "$tmp/pkg/package/agentamer-0.1.0.crate" -C "$tmp"
+(cd "$tmp" && tar -xzf pkg/package/agentamer-0.1.0.crate)
 lib="$tmp/agentamer-0.1.0"
 mkdir -p "$tmp/consumer/src" "$tmp/consumer/tests"
 cd "$tmp/consumer"
@@ -81,13 +81,17 @@ if grep -i '^senate' tree.txt; then
 fi
 # Only the consumer and the extracted crate may come from local paths.
 cargo metadata --format-version 1 --locked --all-features >metadata.json
-python3 - <<'PY'
+py_bin=python3
+if ! "$py_bin" -c 'import sys' >/dev/null 2>&1; then
+    py_bin=python
+fi
+"$py_bin" - <<'PY'
 import json
 from pathlib import Path
 
 metadata = json.loads(Path("metadata.json").read_text(encoding="utf-8"))
-root = Path.cwd()
-allowed = {root / "Cargo.toml", root.parent / "agentamer-0.1.0" / "Cargo.toml"}
+root = Path.cwd().resolve()
+allowed = {(root / "Cargo.toml").resolve(), (root.parent / "agentamer-0.1.0" / "Cargo.toml").resolve()}
 for package in metadata["packages"]:
     if package["name"].lower().startswith("senate") or (
         package["source"] is None and Path(package["manifest_path"]).resolve() not in allowed

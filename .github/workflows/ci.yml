@@ -1,7 +1,19 @@
 name: CI
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
   verify:
@@ -18,6 +30,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-${{ matrix.os }}
+      - name: Configure macOS SDKROOT
+        if: runner.os == 'macOS'
+        run: echo "SDKROOT=$(xcrun --show-sdk-path)" >> "$GITHUB_ENV"
       - run: cargo fmt --all -- --check
       - name: Check and lint every feature slice
         run: |
@@ -46,3 +64,4 @@ jobs:
       - run: ./scripts/test-package-consumer.sh
       - uses: dtolnay/rust-toolchain@1.95.0
       - run: cargo +1.95.0 check --locked --all-features --all-targets
+

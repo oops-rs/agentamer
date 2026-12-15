@@ -801,9 +801,9 @@ impl Client {
         match turn["status"].as_str() {
             Some("inProgress") => turn["id"]
                 .as_str()
-                .filter(|id| !id.is_empty())
+                .filter(|id| valid_turn_id(id))
                 .map(|id| Some(id.to_owned()))
-                .ok_or_else(|| RpcError::Protocol("active turn has no ID".into())),
+                .ok_or_else(|| RpcError::Protocol("active turn has an invalid ID".into())),
             Some("completed" | "interrupted" | "failed") => Ok(None),
             _ => Err(RpcError::Protocol(
                 "thread/turns/list: unknown turn status".into(),
@@ -1507,5 +1507,24 @@ mod tests {
             RpcError::from_rpc("thread/read", "t", &json!({"code": -32600, "message": "thread not loaded: t"})),
             RpcError::NotLoaded(t) if t == "t"
         ));
+    }
+
+    #[tokio::test]
+    async fn active_turn_rejects_whitespace_or_oversized_turn_ids() {
+        let oversized = "t".repeat(129);
+        for bad in ["\t", "turn 1", oversized.as_str()] {
+            let reply = json!({
+                "id": 1,
+                "result": {
+                    "data": [{"id": bad, "status": "inProgress"}]
+                }
+            })
+            .to_string();
+            let (mut client, _peer) = peer(&[&reply]).await;
+            assert!(matches!(
+                client.active_turn("thread-1").await,
+                Err(RpcError::Protocol(_))
+            ));
+        }
     }
 }
