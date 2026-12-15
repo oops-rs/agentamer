@@ -11,15 +11,16 @@ case "$tmp/" in "$root/"*) echo "Choose a TMPDIR outside the checkout" >&2; exit
 export CARGO_NET_OFFLINE=true
 unset CARGO_TARGET_DIR
 
+ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 cargo package --locked --no-verify --target-dir "$tmp/pkg"
-(cd "$tmp" && tar -xzf pkg/package/agentamer-0.1.0.crate)
-lib="$tmp/agentamer-0.1.0"
+(cd "$tmp" && tar -xzf "pkg/package/agentamer-$ver.crate")
+lib="$tmp/agentamer-$ver"
 mkdir -p "$tmp/consumer/src" "$tmp/consumer/tests"
 cd "$tmp/consumer"
 cp "$lib/Cargo.lock" .
 cp "$lib/tests/standalone.rs" tests/
 cp "$lib/examples/pty_session.rs" src/main.rs
-cat >Cargo.toml <<'TOML'
+cat >Cargo.toml <<TOML
 [workspace]
 
 [package]
@@ -33,7 +34,7 @@ process = ["agentamer/process"]
 runtime = ["process", "agentamer/runtime", "dep:anyhow", "dep:tokio"]
 
 [dependencies]
-agentamer = { path = "../agentamer-0.1.0", default-features = false }
+agentamer = { path = "../agentamer-$ver", default-features = false }
 anyhow = { version = "1", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"], optional = true }
 
@@ -85,13 +86,14 @@ py_bin=python3
 if ! "$py_bin" -c 'import sys' >/dev/null 2>&1; then
     py_bin=python
 fi
-"$py_bin" - <<'PY'
-import json
+AGENTAMER_VER="$ver" "$py_bin" - <<'PY'
+import json, os
 from pathlib import Path
 
+ver = os.environ["AGENTAMER_VER"]
 metadata = json.loads(Path("metadata.json").read_text(encoding="utf-8"))
 root = Path.cwd().resolve()
-allowed = {(root / "Cargo.toml").resolve(), (root.parent / "agentamer-0.1.0" / "Cargo.toml").resolve()}
+allowed = {(root / "Cargo.toml").resolve(), (root.parent / f"agentamer-{ver}" / "Cargo.toml").resolve()}
 for package in metadata["packages"]:
     if package["name"].lower().startswith("senate") or (
         package["source"] is None and Path(package["manifest_path"]).resolve() not in allowed

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.1
+
+- Fixed Windows process inspection and child enumeration to check `win::alive`
+  (`GetExitCodeProcess == STILL_ACTIVE`) so exited processes with open kernel
+  handles (such as held `Child` or ConPTY handles) are never reported as live
+  or childless.
+- Skipped the optional local Codex capability test when an older `codex-cli`
+  is installed unless `AGENTAMER_REQUIRE_REAL_HARNESSES=1` is set.
+- Updated macOS CI runner labels to `macos-latest`.
+
 ## 0.1.0
 
 Extracted from `oops-rs/senate` at `29cffb08b91644eb2e25e2d40bed8415fbb0c990`
