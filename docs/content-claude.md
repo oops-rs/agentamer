@@ -4,6 +4,7 @@ The opt-in reader shares [Claude JSONL](claude-format.md) envelope validation,
 role classification and tool status rules with metadata. Each line stands
 alone. Repeated UUIDs remain visible at distinct positions. Request identity
 uses the first available requestId, message.id or requestRef on that line.
+The message_id and request_ref fields preserve the two alternate IDs.
 There is no cross-line alias resolution, usage accounting or active-branch
 selection. Transcript-only messages and synthetic responses are injected.
 Summary messages remain separate from compaction boundaries.

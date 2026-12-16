@@ -148,19 +148,14 @@ layer. SQLite is isolated to agy. Contrast full scans with bounded polling
 in the [benchmarks](transcript-benchmarks.md) and [consumer builds](transcript-sizes.md).
 The [migration guide](senate-migration.md) keeps application policy outside the crate.
 
-## Metadata and future content access
+## Explicit content access
 
-JSONL and database readers feed ordered, metadata-only events. The native
-decoders already visit text, tool arguments and output slices transiently
-for byte accounting. A future opt-in projection can consume these values
-while the decoder owns the record, after identity and access checks. Reuse
-the cursor and ordering logic. Keep content outside cursor, aggregate,
-diagnostic and ordinary debug representations. The current concatenation
-of message blocks loses boundaries, tool wrappers can obscure structured
-diffs and agy skips unneeded fields. Capture any authorized structured
-selection before those reductions. Such a projection requires new privacy,
-retention, resource and compatibility tests. The 0.2.0 metadata API provides none
-of the content needed for general full-text search or delivery confirmation.
+The [content view](content.md) shares checked decoding, classification,
+step validation and forward JSONL scanning with metadata. The extra feature
+carries no dependencies. Content uses physical positions and caller-owned
+bookmarks. Reverse access seeks directly to JSONL windows or indexed SQLite
+ranges without reconstructing historical accounting. Keep rendering, trust,
+delivery matching and search persistence in the application.
 
 ACP metadata and native usage can be correlated by caller-selected session
 identity. Keep ACP replay separate from live chunks. Even when the identity

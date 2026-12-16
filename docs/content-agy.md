@@ -3,7 +3,8 @@
 Enable `transcript-agy` and `transcript-content`. Use `Transcript::content()`
 on an explicit root database. The [metadata reader](agy-format.md) describes
 the same SQLite guards, schema and recovery requirements. Each call uses a
-fresh read-only transaction. Content pages read steps only. Keep using
+fresh read-only transaction. Ordinary SQLite coordination may create
+-shm and -wal sidecars in the authorized directory. Content pages read steps only. Keep using
 `Transcript::poll` for generation usage and trajectory metadata.
 
 ## Pages

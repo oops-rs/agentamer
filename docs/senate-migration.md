@@ -6,7 +6,31 @@ The reference is Senate `3f4867694738c580a0ffab9561d5f4d644155e98`, under
 defaults disabled and rusqlite 0.39 bundled. Enable transcript features
 explicitly and keep one SQLite native library. Leave ACP records in Senate.
 
-## Release candidate migration decisions
+## Content follow-up for Roadmap 04 (unreleased)
+
+The original table below describes 0.2. For the [content candidate](content.md)
+the read-only reference was eca8ae4b. Start by shadowing timeline/codex.rs,
+timeline/claude.rs and timeline/agy.rs with the standalone
+[page consumer](../examples/content_pages.rs). Include native IDs, page
+order, edits, results and gaps in comparisons. Preserve the existing IPC
+slots and application turn accumulator. Use the notification origin to
+avoid rendering duplicate messages. Resolve relative paths only under
+authorized workspace rules. The caller retains incomplete tool maps across
+pages and chooses its own retention, frame budget and search index revision.
+
+Keep timeline/parse.rs responsible for envelope classification and sender
+attribution. Projected user, injected and queued content can supply candidate
+text for delivery_check. Require positive matching and independent claim
+reconciliation in the original session. A missing record, truncated tail
+or Reset is inconclusive. For daemon/claude_recovery.rs retain the
+freshness clock, transient classification, clean end-turn veto, sidechain
+filter, retry guard and terminal cross-check. Replay must not trigger a
+second delivery or prompt. Verify branch selection, unpaired results, errors,
+diff rendering, missing IDs, unsupported records and rotation against the
+current consumer before any cutover. Keep agy structured tool fallbacks and
+inline-media limitations explicit. No production adapter is included.
+
+## Release candidate migration decisions (0.2)
 
 Readiness applies to the proposed adapter, not permission to change a live
 seat. The baseline is synthetic and contains no production history.

@@ -5,8 +5,8 @@ the [rollout decoder](codex-format.md) and its thread filtering, size checks,
 usage fields, shell-header heuristic and tool correlation. It processes one
 physical line at a time. Use source position and within-line index for identity.
 Native item and call IDs can recur. Message mirrors have their own positions
-and can have the same role and text as response items. There is no separate
-mirror flag. Only IDs present on the record and scanner-supplied session and
+and can have the same role and text as response items. ContentOrigin::CodexNotification distinguishes event_msg records
+from direct response items. Only IDs present on the record and scanner-supplied session and
 sidechain context are available. Use the stateful metadata reader for accounting.
 
 * Message fragments preserve array order. Image URLs, local paths and file
@@ -17,8 +17,8 @@ sidechain context are available. Use the stateful metadata reader for accounting
   from encoded JSON is best effort. Output retains runtime headers.
 * Command completions can carry command and output together. FileChange maps
   yield one diff per path in decoded map order. Adds supply after text, deletes
-  supply before text and updates supply a unified diff. Rename destinations
-  have no dedicated field. Custom apply_patch input stays a whole patch.
+  supply before text and updates supply a unified diff. A move_path also emits a Move block. WorkingDirectory
+  carries an explicitly recorded cwd. Custom apply_patch input stays a whole patch.
 * A failed turn can produce an error followed by completion. Stop blocks
   carry error classes, interruption reasons or explicit finish reasons.
   Compactions expose their message as summary text and skip replacement

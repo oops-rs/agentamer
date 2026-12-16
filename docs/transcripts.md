@@ -11,7 +11,7 @@ not establish another request. Cache-inclusive input is the last observed reques
 size, never authoritative live occupancy. Unknown fields stay absent. A checkpoint
 is evidence of a boundary, a decrease in input alone is insufficient.
 
-Only metadata leaves the decoder. Sidechains remain identifiable and separate.
+Only metadata leaves this interface. See [opt-in content](content.md) for a separate projection. Sidechains remain identifiable and separate.
 The embedding application owns policy, retention, authorization and acceptance.
 
 ## Getting started
@@ -108,8 +108,7 @@ Only open files inside caller-authorized, trusted directory trees. The final
 component must be a regular file. Unix JSONL opens use no-follow and
 nonblocking flags. Parent symlinks, hard links, reparse points and hostile
 path races need host confinement. SQLite can coordinate through WAL sidecars.
-Parsing performs no network or model calls. There is no raw content export
-path. IDs, timestamps, model names and tool names are still untrusted private
+Parsing performs no network or model calls. The metadata path never exports message content. IDs, timestamps, model names and tool names are still untrusted private
 metadata. Keep cursors private, including equality digests. Avoid logging
 serialized state. Event debug output prints only position, index and category.
 

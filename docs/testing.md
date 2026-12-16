@@ -122,3 +122,12 @@ and [dependency checks](transcript-sizes.md).
 For integrated measurements and the full publication sequence see
 [release review](release-review.md), [resource ablation](rc-perf.md) and
 [registry compatibility](rc-compatibility.md).
+
+## Content feature (unreleased)
+
+Run `bash scripts/check-features.sh`, then `cargo test --locked --all-features`
+and the packaged consumer. The content-specific checks use only synthetic
+files and an in-process SQLite writer. See [paging](content.md) and
+[raw benchmark reproduction](content-bench/README.md). Use a Git checkout
+for the separate benchmark workspace. The published library has no build
+dependency on it.

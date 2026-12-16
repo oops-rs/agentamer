@@ -70,6 +70,7 @@ by all dependents.
 | `transcript-codex` | Synchronous Codex rollout JSONL |
 | `transcript-claude` | Synchronous Claude Code JSONL |
 | `transcript-agy` | Read-only SQLite and bounded Protobuf |
+| `transcript-content` (unreleased) | Explicit content pages with any one reader |
 | `test-support` | `runtime` plus launch inspection and a test writer |
 
 Keep `test-support` and `acp-test-support` out of production graphs. It exposes launch arguments
@@ -210,3 +211,5 @@ covers stdio, permissions, cancellation and strict resume.
 Enable `transcript-codex`, `transcript-claude` or `transcript-agy` with
 defaults disabled to observe selected files without launching an agent.
 See [incremental reading and usage semantics](docs/transcripts.md).
+For sensitive message and tool data see [opt-in content](docs/content.md).
+Existing observations remain metadata-only.

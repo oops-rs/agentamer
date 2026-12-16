@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Added explicit content pages for selected Codex, Claude and agy sources.
+  Combine `transcript-content` with a reader. Existing metadata consumers
+  keep the same defaults. See [privacy and limits](docs/content.md).
+
 ## 0.2.0
 
 - Added the optional terminal-free ACP v1 client, strict session restoration,
