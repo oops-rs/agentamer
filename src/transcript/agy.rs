@@ -1,4 +1,8 @@
 //! Short, read-only SQLite snapshots. The two indexes are independent.
+#[cfg(feature = "transcript-content")]
+mod pages;
+#[cfg(feature = "transcript-content")]
+pub(super) use pages::{ContentState, content_page};
 mod decode;
 mod proto;
 
@@ -335,35 +339,56 @@ pub(super) fn poll(
             }
             state.last_was_step = true;
             state.steps.push(&row);
-            let mut event = base(&id.0, row.idx, false);
-            let mut extra = None;
-            if let Some(issue) = row.issue {
-                event.kind = Kind::Diagnostic(issue)
-            } else {
-                match decode::step(
-                    row.kind,
-                    row.status,
-                    &row.metadata,
-                    &row.data,
-                    &mut event,
-                    source,
-                ) {
-                    Ok(second) => extra = second,
-                    Err(_) => {
-                        event = Event {
-                            kind: Kind::Diagnostic(Diagnostic::Malformed),
-                            ..base(&id.0, row.idx, false)
-                        }
-                    }
-                }
-            }
-            batch.events.push(event);
-            if let Some(mut second) = extra {
-                second.index = 1;
-                batch.events.push(second)
-            }
+            let decoded = row.decode(&id.0, source, false);
+            batch.events.push(decoded.first);
+            batch.events.extend(decoded.second);
             step = next(&mut steps, limits, batch)?;
         }
     }
     Ok(())
+}
+
+struct Decoded {
+    first: Event,
+    second: Option<Event>,
+    #[cfg(feature = "transcript-content")]
+    blocks: [Vec<Block>; 2],
+}
+
+impl Record {
+    fn decode(&self, session: &str, source: &Source, _content: bool) -> Decoded {
+        let mut decoded = Decoded {
+            first: base(session, self.idx, false),
+            second: None,
+            #[cfg(feature = "transcript-content")]
+            blocks: Default::default(),
+        };
+        let issue = if let Some(issue) = self.issue {
+            issue
+        } else {
+            match decode::step(
+                self,
+                &mut decoded.first,
+                source,
+                #[cfg(feature = "transcript-content")]
+                _content.then_some(&mut decoded.blocks),
+            ) {
+                Ok(second) => {
+                    decoded.second = second.map(|mut e| {
+                        e.index = 1;
+                        e
+                    });
+                    return decoded;
+                }
+                Err(_) => Diagnostic::Malformed,
+            }
+        };
+        decoded.first = base(session, self.idx, false);
+        decoded.first.kind = Kind::Diagnostic(issue);
+        #[cfg(feature = "transcript-content")]
+        if _content {
+            decoded.blocks = [vec![Block::Unsupported], vec![]];
+        }
+        decoded
+    }
 }
