@@ -348,7 +348,10 @@ fn classify(
             e.window_id = window(&p["context_window"]["window_id"]);
             e.parent_id = text(&p["parent_thread_id"])
                 .or_else(|| text(&p["source"]["subagent"]["thread_spawn"]["parent_thread_id"]));
-            state.child = p["thread_source"] == "subagent"
+            // A resumed header may omit the parent. Scope belongs to the
+            // selected native thread and cannot be cleared by omission.
+            state.child = e.sidechain
+                || p["thread_source"] == "subagent"
                 || e.parent_id.is_some()
                 || p["source"].get("subagent").is_some();
             e.sidechain = state.child;

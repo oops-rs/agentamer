@@ -101,3 +101,35 @@ fn reverse_restart_bounds_and_partial_projection() {
     db.execute_batch("INSERT INTO steps SELECT 7,step_type,status,NULL,metadata,NULL,NULL,NULL,NULL,step_payload,step_format FROM steps WHERE idx=6").unwrap();
     assert!(matches!(view.before(&cursor, limits), Err(Error::Reset)));
 }
+
+#[test]
+fn a_duplicate_cannot_mask_an_order_change_even_if_the_batch_ends_there() {
+    let (_dir, db, reader) = fixture();
+    db.execute_batch(
+        "INSERT INTO steps(idx,step_type,status,metadata,step_payload,step_format)
+        VALUES (3,23,3,X'',X'08172003F20100',0);
+        INSERT INTO gen_metadata(idx,data) VALUES (0,X'0A092207100130185A01611001');",
+    )
+    .unwrap();
+    let first = reader.poll(&Cursor::default(), Limits::default()).unwrap();
+    db.execute_batch(
+        "INSERT INTO gen_metadata(idx,data) SELECT 1,data FROM gen_metadata WHERE idx=0",
+    )
+    .unwrap();
+    assert!(matches!(
+        reader.poll(
+            &first.next,
+            Limits {
+                records: 1,
+                ..Limits::default()
+            }
+        ),
+        Err(Error::Reset)
+    ));
+    // The same generation anchored after the completed step is a harmless replay.
+    db.execute_batch("UPDATE gen_metadata SET data=X'0A092207100130185A01611004' WHERE idx=1")
+        .unwrap();
+    let next = reader.poll(&first.next, Limits::default()).unwrap();
+    assert!(next.events.is_empty());
+    assert_eq!(reader.context_snapshot().unwrap().requests, 1);
+}

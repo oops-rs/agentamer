@@ -250,3 +250,23 @@ fn dense_payload_is_bounded_but_replacement_history_is_skipped() {
     assert_eq!(events[0].kind, Kind::Diagnostic(Diagnostic::Oversized));
     assert_eq!(events[1].kind, Kind::Compaction(CompactionKind::Full));
 }
+
+#[test]
+fn child_resume_cannot_charge_root_even_after_cursor_restart() {
+    for child in [false, true] {
+        let mut first = json!({"type":"session_meta","payload":{"id":"thread"}});
+        if child {
+            first["payload"]["parent_thread_id"] = json!("parent");
+        }
+        let file = fixture(&[
+            first,
+            json!({"type":"session_meta","payload":{"id":"thread"}}),
+            request("one", 10),
+        ]);
+        let events = scan(&file, 1);
+        assert_eq!(events.len(), 3);
+        assert!(events.iter().all(|e| e.sidechain == child));
+        let t = Transcript::open(Source::codex(file.path())).unwrap();
+        assert_eq!(t.context_snapshot().unwrap().requests, u64::from(!child));
+    }
+}

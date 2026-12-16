@@ -286,7 +286,11 @@ pub(super) fn poll(
             } else if let Ok(index) = decode::generation(&row.data, &mut event) {
                 anchor = index
             } else {
-                event.kind = Kind::Diagnostic(Diagnostic::Malformed);
+                // Discard any partially decoded identity or timestamp on a wire error.
+                event = Event {
+                    kind: Kind::Diagnostic(Diagnostic::Malformed),
+                    ..base(&id.0, row.idx, true)
+                };
             }
             generation = Some((row, anchor, event));
         }
@@ -309,6 +313,18 @@ pub(super) fn poll(
             if anchor.is_none() && state.last_was_step {
                 return Err(Error::Reset);
             }
+            // Establish order even for a duplicate. The next generation may
+            // inherit its place relative to already committed steps.
+            if let Some(idx) = anchor {
+                if idx <= initial_step {
+                    return Err(Error::Reset);
+                }
+                if idx <= state.steps.high() {
+                    return Err(Error::Unsupported);
+                }
+                state.anchor = state.anchor.max(anchor);
+                event.native_id = Some(format!("step:{idx}"));
+            }
             state.last_was_step = false;
             state.generations.push(&row);
             if let (Some(id), Some(tokens)) = (&event.request_id, event.usage) {
@@ -325,16 +341,6 @@ pub(super) fn poll(
                     }
                     state.recent.push_back((key, tokens));
                 }
-            }
-            if let Some(idx) = anchor {
-                if idx <= initial_step {
-                    return Err(Error::Reset);
-                }
-                if idx <= state.steps.high() {
-                    return Err(Error::Unsupported);
-                }
-                state.anchor = state.anchor.max(anchor);
-                event.native_id = Some(format!("step:{idx}"));
             }
             batch.events.push(event);
         } else if let Some(row) = step.take() {
