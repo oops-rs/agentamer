@@ -47,7 +47,7 @@ fn installed_window(raw: &RawValue) -> Option<String> {
     if raw.get().len() > 1024 {
         return None;
     }
-    window(&serde_json::from_str(raw.get()).ok()?)
+    window(&crate::checked_json::parse(raw.get().as_bytes())?)
 }
 
 fn window(id: &Value) -> Option<String> {
@@ -293,7 +293,8 @@ pub(super) fn parse(
     if super::jsonl::dense(record.payload.get().as_bytes()) {
         return Err(Diagnostic::Oversized);
     }
-    let p: Value = serde_json::from_str(record.payload.get()).map_err(|_| Diagnostic::Malformed)?;
+    let p: Value =
+        crate::checked_json::parse(record.payload.get().as_bytes()).ok_or(Diagnostic::Malformed)?;
     if !p.is_object() {
         return Err(Diagnostic::Malformed);
     }

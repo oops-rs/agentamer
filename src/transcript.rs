@@ -205,17 +205,17 @@ pub struct Cursor {
     binding: Option<[u8; 32]>,
     session: Option<String>,
     #[cfg(feature = "transcript-codex")]
-    #[serde(default)]
-    codex: codex::State,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codex: Option<codex::State>,
     #[cfg(feature = "transcript-claude")]
-    #[serde(default)]
-    claude: claude::State,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    claude: Option<claude::State>,
     #[cfg(feature = "transcript-agy")]
-    #[serde(default)]
-    agy: agy::State,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agy: Option<agy::State>,
     #[cfg(any(feature = "transcript-codex", feature = "transcript-claude"))]
-    #[serde(default)]
-    jsonl: jsonl::State,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    jsonl: Option<jsonl::State>,
 }
 #[derive(Default)]
 pub struct Batch {
@@ -271,6 +271,7 @@ impl Source {
         h.update([self.runtime as u8]);
         h.update(self.path.as_os_str().as_encoded_bytes());
         h.update([0]);
+        h.update([u8::from(self.key.is_some())]);
         h.update(self.expected.as_deref().unwrap_or_default());
         if let Some(key) = self.key {
             h.update(key);
@@ -297,6 +298,16 @@ impl Source {
         self.binding(&fs::symlink_metadata(&self.path).map_err(|_| Error::Io)?)
     }
 }
+// A feature-reduced consumer can deserialize but lose the active decoder.
+// Never substitute a fresh decoder at an already committed offset.
+fn active<T: Default>(saved: Option<T>, version: u8) -> Result<T, Error> {
+    if version == 0 {
+        Ok(T::default())
+    } else {
+        saved.ok_or(Error::InvalidCursor)
+    }
+}
+
 impl Cursor {
     pub fn session_id(&self) -> Option<&str> {
         self.session.as_deref()
@@ -372,13 +383,13 @@ impl Transcript {
             ..Default::default()
         };
         batch.next.binding = Some(binding);
-        batch.next.version = 1;
+
         match source.runtime {
             #[cfg(feature = "transcript-agy")]
             Runtime::Agy => {
-                let mut state = std::mem::take(&mut batch.next.agy);
+                let mut state = active(batch.next.agy.take(), cursor.version)?;
                 agy::poll(source, &mut state, limits, &mut batch)?;
-                batch.next.agy = state;
+                batch.next.agy = Some(state);
                 for event in &batch.events {
                     batch.next.identify(source, event)?
                 }
@@ -392,6 +403,7 @@ impl Transcript {
             return Err(Error::Reset);
         }
 
+        batch.next.version = 1;
         Ok(batch)
     }
 

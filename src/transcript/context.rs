@@ -161,8 +161,8 @@ impl UsageSummary {
 }
 impl ContextSnapshot {
     // Keep the prefix folded. Replay at most 256 observations on a streaming correction.
-    fn push(&mut self, item: Observation) -> bool {
-        let fresh = self.update(item);
+    fn push(&mut self, item: Observation, runtime: Runtime) -> bool {
+        let fresh = self.update(item, runtime);
         if self.order_uncertain
             && let Some(b) = self.usage.last_compaction.as_mut()
         {
@@ -172,7 +172,7 @@ impl ContextSnapshot {
         }
         fresh
     }
-    fn update(&mut self, item: Observation) -> bool {
+    fn update(&mut self, item: Observation, runtime: Runtime) -> bool {
         if let Observation::Request(Some(id), new) = &item
             && let Some(Observation::Request(_, saved)) = self
                 .recent
@@ -182,6 +182,17 @@ impl ContextSnapshot {
         {
             let before = *saved;
             saved.combine(*new, false);
+            // A Claude streaming correction can amend one component without
+            // repeating the others. Recompute from the merged evidence.
+            if runtime == Runtime::Claude
+                && let (Some(raw), Some(create), Some(read)) =
+                    (saved.uncached, saved.creation, saved.cached)
+            {
+                saved.input = raw.checked_add(create).and_then(|n| n.checked_add(read));
+                if saved.input.is_none() {
+                    self.diagnostics += 1;
+                }
+            }
             if before != *saved {
                 self.usage = self.checkpoint.clone();
                 for record in &self.recent {
@@ -215,7 +226,10 @@ impl ContextSnapshot {
             if event.runtime == Runtime::Agy && event.native_id.is_none() {
                 self.order_uncertain = true;
             }
-            if !self.push(Observation::Request(event.request_id.clone(), u)) {
+            if !self.push(
+                Observation::Request(event.request_id.clone(), u),
+                event.runtime,
+            ) {
                 return;
             }
         }
@@ -258,7 +272,7 @@ impl ContextSnapshot {
         let size = match event.kind {
             Kind::Usage => return,
             Kind::Compaction(kind) => {
-                self.push(Observation::Boundary(kind, event.position));
+                self.push(Observation::Boundary(kind, event.position), event.runtime);
                 return;
             }
             Kind::TurnStarted => {

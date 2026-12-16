@@ -325,3 +325,34 @@ fn unanchored_generation_follows_previous_generation_across_poll_boundaries() {
     assert_eq!(events, full.events);
     assert!(events[3].native_id.is_none());
 }
+
+#[test]
+fn changed_history_outside_reconciliation_requires_fresh_scan() {
+    let (_dir, path, db) = fixture();
+    for idx in 1..=3 {
+        db.execute(
+            "INSERT INTO gen_metadata(idx,data) VALUES (?,?)",
+            params![idx, usage(b'a' + idx, 10, 24, idx)],
+        )
+        .unwrap();
+    }
+    let reader = Transcript::open(Source::agy_database(path)).unwrap();
+    let first = poll(&reader, &Cursor::default()).unwrap();
+    let old = reader.context_snapshot().unwrap().recorded.input;
+    db.execute(
+        "UPDATE gen_metadata SET data=? WHERE idx=1",
+        [usage(b'b', 40, 24, 1)],
+    )
+    .unwrap();
+    assert!(poll(&reader, &first.next).unwrap().events.is_empty());
+    assert_eq!(
+        reader.context_snapshot().unwrap().recorded.input,
+        old.map(|n| n + 30)
+    );
+    db.execute(
+        "UPDATE gen_metadata SET data=? WHERE idx=2",
+        [usage(b'c', 40, 24, 2)],
+    )
+    .unwrap();
+    assert!(matches!(poll(&reader, &first.next), Err(Error::Reset)));
+}

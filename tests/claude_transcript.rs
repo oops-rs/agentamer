@@ -227,3 +227,55 @@ fn optional_request_id_preserves_generation_and_distinct_retry() {
         }
     }
 }
+
+#[test]
+fn reference_survives_missing_message_and_provider_ids() {
+    let both = json!({"type":"assistant","requestRef":"ref","message":{"id":"msg","usage":{"input_tokens":10,"cache_creation_input_tokens":2,"cache_read_input_tokens":8}}});
+    let only =
+        json!({"type":"assistant","requestRef":"ref","message":{"usage":{"output_tokens":2}}});
+    for rows in [[both.clone(), only.clone()], [only, both]] {
+        let events = scan(&rows, 1, false);
+        assert_eq!(events, scan(&rows, 10, false));
+        assert_eq!(events[0].request_id, events[1].request_id);
+        let mut state = ContextSnapshot::default();
+        for event in events {
+            state.observe(&event);
+        }
+        assert_eq!(state.requests, 1);
+        assert_eq!(state.recorded.input, Some(20));
+        assert_eq!(state.recorded.output, Some(2));
+    }
+}
+
+#[test]
+fn partial_updates_recompute_cache_inclusive_totals() {
+    let rows = [
+        json!({"type":"assistant","message":{"id":"m","usage":{"input_tokens":10,"cache_creation_input_tokens":2,"cache_read_input_tokens":8}}}),
+        json!({"type":"system","subtype":"compact_boundary"}),
+        json!({"type":"assistant","message":{"id":"m","usage":{"input_tokens":20,"output_tokens":2}}}),
+        json!({"type":"assistant","message":{"id":"m","usage":{"cache_read_input_tokens":-1,"output_tokens":11}}}),
+        json!({"type":"assistant","message":{"id":"m","usage":{"cache_read_input_tokens":u64::MAX}}}),
+    ];
+    let events = scan(&rows, 1, false);
+    let mut state = ContextSnapshot::default();
+    for event in &events[..4] {
+        state.observe(event);
+    }
+    assert_eq!(state.requests, 1);
+    assert_eq!(state.recorded.input, Some(30));
+    assert_eq!(state.recorded.output, Some(2));
+    assert_eq!(state.last_compaction.as_ref().unwrap().before, Some(30));
+    assert_eq!(events[3].kind, Kind::Diagnostic(Diagnostic::Malformed));
+    state.observe(&events[4]);
+    assert_eq!(state.recorded.input, None);
+    assert_eq!(state.diagnostics, 2);
+}
+
+#[test]
+fn argument_key_order_is_not_read_identity() {
+    let records=[r#"{"file":"example","range":{"line":1,"limit":2}}"#,r#"{"range":{"limit":2,"line":1},"file":"example"}"#]
+      .map(|input|json!({"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":serde_json::from_str::<Value>(input).unwrap()}]}}));
+    let events = scan(&records, 1, true);
+    assert!(events[0].fingerprint.is_some());
+    assert_eq!(events[0].fingerprint, events[1].fingerprint);
+}

@@ -196,3 +196,62 @@ fn later_session_id_cannot_authorize_earlier_usage() {
         ));
     }
 }
+
+#[test]
+fn stripped_state_and_duplicate_identity_do_not_replay() {
+    let mut file = NamedTempFile::new().unwrap();
+    write!(file, "{HEADER}").unwrap();
+    let t = open(&file);
+    let b = t.poll(&Cursor::default(), Limits::default()).unwrap();
+    for field in ["jsonl", "codex"] {
+        let mut v = serde_json::to_value(&b.next).unwrap();
+        v.as_object_mut().unwrap().remove(field);
+        let c = serde_json::from_value(v).unwrap();
+        assert!(matches!(
+            t.poll(&c, Limits::default()),
+            Err(Error::InvalidCursor)
+        ));
+    }
+    file.write_all(
+        br#"{"type":"session_meta","payload":{"id":"foreign","\u0069d":"test"}}
+"#,
+    )
+    .unwrap();
+    let tail = t.poll(&b.next, Limits::default()).unwrap();
+    assert_eq!(tail.events[0].kind, Kind::Diagnostic(Diagnostic::Malformed));
+    file.close().unwrap();
+    assert!(matches!(
+        t.poll(&tail.next, Limits::default()),
+        Err(Error::Io)
+    ));
+}
+
+#[test]
+fn private_payloads_and_key_never_enter_cursor_or_summary() {
+    let mut f = NamedTempFile::new().unwrap();
+    f.write_all(br#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"id","output":"SECRET_PAYLOAD"}}
+{"type":"response_item","payload":{"type":"reasoning","content":"SECRET_THOUGHT"}}
+"#).unwrap();
+    let key = *b"PRIVATE_KEY_NOT_FOR_OBSERVATIONS";
+    let reader = Transcript::open(Source::codex(f.path()).fingerprints(key)).unwrap();
+    let batch = reader.poll(&Cursor::default(), Limits::default()).unwrap();
+    assert!(batch.events[0].fingerprint.is_some());
+    let data = format!(
+        "{:?} {} {}",
+        batch.events,
+        serde_json::to_string(&batch.next).unwrap(),
+        serde_json::to_string(&reader.context_snapshot().unwrap()).unwrap()
+    );
+    for marker in [
+        "SECRET_PAYLOAD",
+        "SECRET_THOUGHT",
+        "PRIVATE_KEY",
+        &serde_json::to_string(&key).unwrap(),
+    ] {
+        assert!(!data.contains(marker));
+    }
+    assert!(matches!(
+        open(&f).poll(&batch.next, Limits::default()),
+        Err(Error::Reset)
+    ));
+}

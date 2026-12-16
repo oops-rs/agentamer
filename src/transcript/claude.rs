@@ -12,7 +12,9 @@ pub(super) struct State {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Alias {
-    message: String,
+    message: Option<String>,
+    #[serde(default)]
+    reference: Option<String>,
     request: Option<String>,
     key: String,
 }
@@ -20,33 +22,55 @@ struct Alias {
 impl State {
     // Keep the original accounting key when the provider ID first appears
     // mid-stream. A different explicit provider ID is a separate attempt.
-    fn correlate(&mut self, request: Option<String>, message: Option<String>) -> Option<String> {
+    fn correlate(
+        &mut self,
+        request: Option<String>,
+        message: Option<String>,
+        reference: Option<String>,
+    ) -> Option<String> {
         let by_request = request.as_ref().and_then(|id| {
             self.aliases
                 .iter()
                 .rev()
                 .find(|a| a.request.as_ref() == Some(id))
         });
-        let Some(message) = message else {
-            return by_request.map(|a| a.key.clone()).or(request);
-        };
-        let previous = self.aliases.iter().rev().find(|a| a.message == message);
         let compatible =
-            previous.filter(|a| request.is_none() || a.request.is_none() || request == a.request);
-        let key = by_request
-            .or(compatible)
-            .map(|a| a.key.clone())
-            .or_else(|| request.clone())
-            .unwrap_or_else(|| message.clone());
-        let request = request.or_else(|| compatible.and_then(|a| a.request.clone()));
+            |a: &&Alias| request.is_none() || a.request.is_none() || request == a.request;
+        let by_reference = reference.as_ref().and_then(|id| {
+            self.aliases
+                .iter()
+                .rev()
+                .filter(compatible)
+                .find(|a| a.reference.as_ref() == Some(id))
+        });
+        let by_message = message.as_ref().and_then(|id| {
+            self.aliases
+                .iter()
+                .rev()
+                .find(|a| a.message.as_ref() == Some(id))
+                .filter(compatible)
+        });
+        let previous = by_request.or(by_reference).or(by_message);
+        let key = previous
+            .map(|a| &a.key)
+            .or(request.as_ref())
+            .or(message.as_ref())
+            .or(reference.as_ref())?
+            .clone();
+        let request = request.or_else(|| previous.and_then(|a| a.request.clone()));
+        let reference = reference.or_else(|| previous.and_then(|a| a.reference.clone()));
+        let message = message.or_else(|| previous.and_then(|a| a.message.clone()));
+        // Preserve prior message and provider aliases when a later record
+        // carries only a subset of the identifiers.
         self.aliases
-            .retain(|a| a.message != message || a.request.is_some() && a.request != request);
+            .retain(|a| !(a.message == message && a.reference == reference && a.key == key));
         if self.aliases.len() >= 128 {
             self.aliases.pop_front();
         }
         self.aliases.push_back(Alias {
             message,
             request,
+            reference,
             key: key.clone(),
         });
         Some(key)
@@ -61,9 +85,13 @@ fn label(value: &Value) -> Option<String> {
 }
 
 fn usage(value: &Value) -> Result<TokenUsage, Diagnostic> {
-    let uncached = value["input_tokens"].as_u64();
-    let creation = value["cache_creation_input_tokens"].as_u64();
-    let cached = value["cache_read_input_tokens"].as_u64();
+    let count = |n: &Value| match n {
+        Value::Null => Ok(None),
+        _ => n.as_u64().map(Some).ok_or(Diagnostic::Malformed),
+    };
+    let uncached = count(&value["input_tokens"])?;
+    let creation = count(&value["cache_creation_input_tokens"])?;
+    let cached = count(&value["cache_read_input_tokens"])?;
     let input = match (uncached, creation, cached) {
         (Some(a), Some(b), Some(c)) => Some(
             a.checked_add(b)
@@ -72,8 +100,8 @@ fn usage(value: &Value) -> Result<TokenUsage, Diagnostic> {
         ),
         _ => None,
     };
-    let output = value["output_tokens"].as_u64();
-    let reasoning = value["output_tokens_details"]["thinking_tokens"].as_u64();
+    let output = count(&value["output_tokens"])?;
+    let reasoning = count(&value["output_tokens_details"]["thinking_tokens"])?;
     let result = TokenUsage {
         input,
         uncached,
@@ -149,7 +177,7 @@ pub(super) fn parse(
     if super::jsonl::dense(line) {
         return Err(Diagnostic::Oversized);
     }
-    let record: Value = serde_json::from_slice(line).map_err(|_| Diagnostic::Malformed)?;
+    let record: Value = crate::checked_json::parse(line).ok_or(Diagnostic::Malformed)?;
     if !record["isSidechain"].is_null() && !record["isSidechain"].is_boolean() {
         return Err(Diagnostic::Malformed);
     }
@@ -174,12 +202,12 @@ pub(super) fn parse(
         base.model = label(&message["model"]);
         let request = label(&record["requestId"]);
         let message_id = label(&message["id"]);
+        let reference = label(&record["requestRef"]);
         base.request_id = if base.sidechain {
-            request.or(message_id)
+            request.or(message_id).or(reference)
         } else {
-            state.correlate(request, message_id)
-        }
-        .or_else(|| label(&record["requestRef"]));
+            state.correlate(request, message_id, reference)
+        };
     }
     if message["content"].as_array().is_some_and(|b| b.len() > 256) {
         base.kind = Kind::Diagnostic(Diagnostic::Oversized);
@@ -278,6 +306,14 @@ pub(super) fn parse(
                         e.call_id = label(&b["id"]);
                         e.tool_name = label(&b["name"]);
                         if let Some(input) = b.get("input") {
+                            let mut sorted;
+                            let input = if key.is_some() {
+                                sorted = input.clone();
+                                sorted.sort_all_objects();
+                                &sorted
+                            } else {
+                                input
+                            };
                             let data =
                                 serde_json::to_vec(input).map_err(|_| Diagnostic::Malformed)?;
                             e.bytes = Some(data.len() as u64);

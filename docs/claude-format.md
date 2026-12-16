@@ -72,3 +72,14 @@ a duplicated boundary would start a second segment. More distant replays
 require consumer-side persistence. The parser limits metadata labels to
 256 bytes and assistant/user content to 256 blocks per record. Use a
 separate cursor for each file, including any selected subagent log.
+
+Both provider and message IDs can be omitted on later streaming records.
+The alias window also associates requestRef with the original key so a
+reference-only observation can link to a subsequent message and vice versa.
+Different explicit provider IDs still identify separate attempts. Sidechains
+do not modify root aliases. Negative and noninteger counts are malformed.
+For partial corrections the aggregate recomputes effective input from all
+three merged components. An unrepresentable sum remains absent and increments
+diagnostics. A standalone event retains only the counters on that record.
+Opt-in argument fingerprints use recursively sorted JSON object keys, even
+when the consumer enables serde_json's preserve_order feature.

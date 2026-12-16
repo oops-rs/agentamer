@@ -38,7 +38,14 @@ pub(super) fn poll(source: &Source, limits: Limits, batch: &mut Batch) -> Result
     if Some(source.binding(&meta)?) != cursor.binding {
         return Err(Error::Reset);
     }
-    let mut state = std::mem::take(&mut cursor.jsonl);
+    let mut state = active(cursor.jsonl.take(), cursor.version)?;
+    match source.runtime {
+        #[cfg(feature = "transcript-codex")]
+        Runtime::Codex => cursor.codex = Some(active(cursor.codex.take(), cursor.version)?),
+        #[cfg(feature = "transcript-claude")]
+        Runtime::Claude => cursor.claude = Some(active(cursor.claude.take(), cursor.version)?),
+        _ => return Err(Error::Unsupported),
+    }
     let offset = state.offset;
     if state.skipping.is_some_and(|start| start > offset) {
         return Err(Error::InvalidCursor);
@@ -110,7 +117,7 @@ pub(super) fn poll(source: &Source, limits: Limits, batch: &mut Batch) -> Result
                 #[cfg(feature = "transcript-codex")]
                 Runtime::Codex => codex::parse(
                     &line,
-                    &mut cursor.codex,
+                    cursor.codex.as_mut().ok_or(Error::InvalidCursor)?,
                     base.clone(),
                     out,
                     source.key.as_ref(),
@@ -118,7 +125,7 @@ pub(super) fn poll(source: &Source, limits: Limits, batch: &mut Batch) -> Result
                 #[cfg(feature = "transcript-claude")]
                 Runtime::Claude => claude::parse(
                     &line,
-                    &mut cursor.claude,
+                    cursor.claude.as_mut().ok_or(Error::InvalidCursor)?,
                     base.clone(),
                     out,
                     source.key.as_ref(),
@@ -153,7 +160,7 @@ pub(super) fn poll(source: &Source, limits: Limits, batch: &mut Batch) -> Result
         }
         state.anchor = anchor(&mut file, state.offset)?;
     }
-    cursor.jsonl = state;
+    cursor.jsonl = Some(state);
     Ok(())
 }
 
