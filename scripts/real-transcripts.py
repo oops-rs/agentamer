@@ -2,6 +2,7 @@
 import http.server
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -135,6 +136,12 @@ stream_max_retries=0
                 "--allowedTools", "mcp__fixture__echo"]
     else:
         args = ["--print", "Reply ok", "--print-timeout", "5s"]
+    version = subprocess.run(["/usr/bin/sandbox-exec", "-p", profile, executable, "--version"],
+                             cwd=cwd, env=env, capture_output=True, check=True, timeout=5)
+    number = re.search(rb"\d+\.\d+\.\d+", version.stdout)
+    if not number:
+        raise SystemExit("missing runtime version")
+    print("isolated", runtime, number[0].decode(), flush=True)
     server.calls = 0
     server.tool_verified = False
     try:

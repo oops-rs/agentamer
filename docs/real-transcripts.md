@@ -52,14 +52,11 @@ These tests exercise installed runtimes writing real files under synthetic
 inputs. They do not establish provider billing, production context limits,
 real compaction behavior, or compatibility with other releases.
 
-## Independent agy ACP control
+## Integrated agy ACP control
 
-A subsequent isolated ACP probe using agy 1.5.31 on this Mac produced a
-native database with two completed synthetic MCP calls. With response IDs
-in the local gateway replies, the reader counted four requests, latest
-101 input and 14 output, two tool invocations, 128 result bytes and zero
-diagnostics. Omitting response IDs gave four MissingIdentity diagnostics
-and zero counted requests. The separate ACP worktree supplies
-`scripts/real-acp.py`. Set AGENTAMER_FIXTURE_DB_CHECK to an executable
-wrapper invoking the built observe example with arguments agy and the
-provided database path. This test did not exercise a real checkpoint.
+The [isolated ACP probe](real-acp.md) used agy 1.5.31 with a local provider.
+A single native conversation spanning two successful prompts contained
+four generations, two tool invocations and 128 result bytes. The separate
+no-MCP control omitted a response ID and yielded one MissingIdentity
+diagnostic without counted usage. No real checkpoint was induced by this
+smoke test.

@@ -55,6 +55,11 @@ class Gateway(http.server.BaseHTTPRequestHandler):
         idx = self.server.calls
         self.server.calls += 1
         marker = self.server.root / str(idx // 2)
+        if (self.server.root / "no-mcp").exists():
+            if b"fresh_challenge_493" in payload:
+                raise ValueError("fixture leaked into no-MCP control")
+            self.server.control += 1
+            return self.reply(dict(text="ok"), False)
         if ("call_mcp_tool" not in names or b"fixture" not in payload
                 or b"fresh_challenge_493" not in payload):
             raise ValueError("missing tool declaration")
@@ -73,8 +78,13 @@ class Gateway(http.server.BaseHTTPRequestHandler):
             print("gateway verified MCP nonce", flush=True)
             self.server.proofs += 1
             part = dict(text="Done.")
-        answer = dict(responseId=secrets.token_hex(16), candidates=[dict(content=dict(role="model", parts=[part]), finishReason="STOP")],
+        self.reply(part, True)
+
+    def reply(self, part, identified):
+        answer = dict(candidates=[dict(content=dict(role="model", parts=[part]), finishReason="STOP")],
                       usageMetadata=dict(promptTokenCount=101, candidatesTokenCount=14, totalTokenCount=115))
+        if identified:
+            answer["responseId"] = secrets.token_hex(16)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -115,6 +125,7 @@ def run(root, gateway, probe, agy):
     cwd.mkdir()
     port = gateway.server_port
     gateway.root = root
+    gateway.control = 0
     gateway.calls = 0
     gateway.proofs = 0
     threading.Thread(target=gateway.serve_forever, daemon=True).start()
@@ -128,6 +139,11 @@ def run(root, gateway, probe, agy):
     (deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.secd"))
     (deny file-read* (subpath {json.dumps(str(Path.home() / "Library/Keychains"))})
          (subpath {json.dumps(str(Path.home() / ".gemini"))}))'''
+    version = subprocess.check_output(["/usr/bin/sandbox-exec", "-p", profile, agy, "--version"],
+                                      cwd=cwd, env=env, timeout=5, text=True).strip()
+    if not all(n.isdigit() for n in version.split(".")):
+        raise SystemExit("invalid agy version")
+    print("isolated agy", version, flush=True)
     with subprocess.Popen(["/usr/bin/sandbox-exec", "-p", profile, *probe, agy, sys.executable,
                            str(Path(__file__).resolve())], cwd=cwd, env=env,
                           start_new_session=True, stdin=subprocess.DEVNULL) as child:
@@ -141,7 +157,7 @@ def run(root, gateway, probe, agy):
                 pass
             raise
     gateway.shutdown()
-    if (code or gateway.calls != 6 or gateway.proofs != 2 or
+    if (code or gateway.calls != 7 or gateway.control != 1 or gateway.proofs != 2 or
             (root / "cancel").exists() or (root / "exit").exists()):
         raise SystemExit("native ACP verification failed")
     if checker := os.getenv("AGENTAMER_FIXTURE_DB_CHECK"):
@@ -167,7 +183,7 @@ tokio = {{ version = "1", features = ["process", "rt", "macros"] }}
 [dependencies.agentamer]
 path = {json.dumps(str(project))}
 default-features = false
-features = ["acp"]
+features = ["acp", "transcript-agy"]
 [[bin]]
 name = "probe"
 path = "main.rs"

@@ -9,12 +9,12 @@ AGENTAMER_REQUIRE_REAL_HARNESSES=1 python3 scripts/real-acp.py
 
 Missing agy or another OS is a skip unless strict mode is set. Once started,
 a failed check always fails the test. Cargo builds the independent Rust client
-offline in a temporary workspace with only the Agentamer `acp` feature.
+offline in a temporary workspace with just `acp` and `transcript-agy`.
 The driver supplies an empty workspace, temporary HOME, disposable file token
 storage and a fixed environment with a fake gateway key. The macOS sandbox
 restricts TCP to loopback and writes to the temporary tree and /dev/null.
 agy starts its own loopback language server, so permitting only the gateway
-port was insufficient. The isolated child inherits no user credentials.
+port was insufficient. The client explicitly inherits only the driver's disposable environment.
 The driver discards the test profiles and does not print prompts or proofs.
 
 ## What passed
@@ -41,29 +41,37 @@ home for this version.
    configuration would fail the exclusive file creation.
 4. In a separate session the client cancelled at the permission request.
    The pending permission resolved as cancelled and the turn stopped with
-   `Cancelled`. A final control stopped only a disposable child owned by
+   `Cancelled`. A control stopped only a disposable child owned by
    the test during a pending permission. The client observed an error
    closure and a failed session task. Neither control executed the tool.
+5. A session without an MCP descriptor received a synthetic text response
+   without a response ID. The gateway checked that the fixture tool was absent.
+   The reader reported one MissingIdentity diagnostic and no counted requests
+   or tool calls. The cancellation control also rejected a late decision.
 
-The gateway expects six tool-bearing model requests, including the two
-interrupted controls. Auxiliary requests without tools receive HTTP 404.
-No paid model, live account, production transcript, or external agent
-service participates. This exercise covers the observed agy version and
-these ACP interactions only.
+The gateway expects seven model requests with tool declarations, including the
+two interrupted controls and the no-MCP control. Auxiliary requests without
+tools receive HTTP 404. No paid model, live account, production transcript or
+external agent service participates.
 
-## Optional transcript cross-check
+## Native cross-check
 
-Set `AGENTAMER_FIXTURE_DB_CHECK` to the absolute path of a trusted,
-read-only checker. After shutdown, it receives only the temporary database
-path matching the new and resumed session ID. It runs under the same
-sandbox, before temporary cleanup. No checker is required for ACP.
+The same consumer opens the selected UUID database after both
+successful shutdowns. It asserts session identity, serialized one-row cursor
+round trips, idle polling and equality with a fresh snapshot. It expects two
+generations after creation and four after restoration, each with 101 input
+and 14 output tokens. The two successful tool calls return 128 bytes in total.
+The provider sends independent random response IDs. ACP replay never adds to
+these counts. The checker accepts an explicit source reset across a runtime
+restart only after verifying the complete database independently. On agy
+1.5.31 the pre-restore cursor returned Reset even though the native session
+ID matched. A rescan recovered the four generations. Consumers must discard
+the old aggregate before rescanning. Reset does not establish compaction,
+a new conversation or any specific underlying storage mutation.
 
-An independent transcript reader observed four generation records with
-101 input and 14 output tokens each, two tools and 128 output bytes on the
-synthetic run with distinct gateway response IDs. Omitting the response
-IDs yielded four missing-identity diagnostics and zero counted requests.
-This demonstrates the difference between successful ACP turns and the
-availability of deduplicable usage in the native database.
+An additional trusted read-only checker can run via AGENTAMER_FIXTURE_DB_CHECK
+on the same temporary file before cleanup. Supply an absolute executable
+path. The default test needs no separate checkout or checker.
 
 ## Teardown evidence
 

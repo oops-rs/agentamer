@@ -1,5 +1,8 @@
 //! Built by real-acp.py in a temporary workspace, never run with a real profile.
 use agentamer::acp::*;
+use agentamer::transcript::{
+    ContextSnapshot, Cursor, Diagnostic, Kind, Limits, Source, Transcript,
+};
 use serde_json::json;
 use std::{env, ffi::OsString, path::PathBuf, process::Stdio};
 
@@ -32,6 +35,11 @@ async fn turn(app: &mut Spawned, cancel: bool, mut interrupt: Option<&mut tokio:
                     child.kill().await.expect("stop isolated fixture");
                 } else if cancel {
                     assert!(app.handle.send(AcpCommand::Cancel));
+                    assert!(
+                        !app.handle
+                            .resolve(id, PermissionOutcome::Cancelled, Resolver::Local)
+                            .await
+                    );
                 } else {
                     let option = request
                         .options
@@ -79,6 +87,53 @@ async fn turn(app: &mut Spawned, cancel: bool, mut interrupt: Option<&mut tokio:
     panic!("turn ended without result");
 }
 
+fn verify(root: &std::path::Path, id: &str, turns: u64, missing: bool) -> anyhow::Result<()> {
+    let reader = Transcript::open(Source::agy_home(root, id)?)?;
+    let mut cursor = Cursor::default();
+    let mut snapshot = ContextSnapshot::default();
+    let mut errors = 0;
+    loop {
+        let batch = reader.poll(
+            &cursor,
+            Limits {
+                records: 1,
+                ..Default::default()
+            },
+        )?;
+        for event in &batch.events {
+            assert!(event.session_id.as_deref() == Some(id));
+            if event.kind == Kind::Diagnostic(Diagnostic::MissingIdentity) {
+                errors += 1;
+            }
+            snapshot.observe(event);
+        }
+        cursor = serde_json::from_slice(&serde_json::to_vec(&batch.next)?)?;
+        if !batch.more {
+            break;
+        }
+    }
+    assert!(reader.poll(&cursor, Limits::default())?.events.is_empty());
+    assert!(snapshot == reader.context_snapshot()?);
+    if missing {
+        assert_eq!(errors, 1);
+        assert_eq!(snapshot.requests, 0);
+        assert_eq!(snapshot.recorded.input, None);
+    } else {
+        assert_eq!(snapshot.diagnostics, 0);
+        assert_eq!(snapshot.requests, turns * 2);
+        assert_eq!(snapshot.recorded.input, Some(turns * 202));
+        assert_eq!(snapshot.recorded.output, Some(turns * 28));
+    }
+    assert_eq!(snapshot.tool_calls, turns);
+    assert_eq!(snapshot.tool_results, turns);
+    assert_eq!(snapshot.volume.results, turns * 64);
+    println!(
+        "native requests={} tools={} missing_ids={errors}",
+        snapshot.requests, snapshot.tool_calls
+    );
+    Ok(())
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
     let args = env::args_os().skip(1).collect::<Vec<_>>();
@@ -95,6 +150,8 @@ async fn main() -> anyhow::Result<()> {
     ];
     let config = |marker: &str| {
         let mut cfg = Config::new(env::current_dir().unwrap());
+        // The parent supplies only the disposable environment, including the loopback URL.
+        cfg.clear_env = false;
         cfg.mcp_servers.push(json!({
             "name": "fixture",
             "command": args[1].to_str(),
@@ -108,6 +165,12 @@ async fn main() -> anyhow::Result<()> {
     assert!(info.load_session && !info.loaded && !info.session_id.is_empty());
     turn(&mut app, false, None).await;
     app.shutdown().await?;
+    verify(&root, &info.session_id, 1, false)?;
+    let source = Source::agy_home(&root, &info.session_id)?;
+    let reader = Transcript::open(source.clone())?;
+    let first = reader.poll(&Cursor::default(), Limits::default())?;
+    assert!(!first.more);
+    let saved = serde_json::to_vec(&first.next)?;
     println!("new, permission, end_turn, shutdown verified");
     let mut cfg = config("1");
     cfg.session = SessionStart::RequireResume {
@@ -118,6 +181,22 @@ async fn main() -> anyhow::Result<()> {
     assert!(loaded.loaded && loaded.session_id == info.session_id && loaded.fallback.is_none());
     turn(&mut app, false, None).await;
     app.shutdown().await?;
+    verify(&root, &info.session_id, 2, false)?;
+    let reader = Transcript::open(source)?;
+    match reader.poll(&serde_json::from_slice(&saved)?, Limits::default()) {
+        Ok(tail) => {
+            let mut combined = ContextSnapshot::default();
+            for event in first.events.iter().chain(&tail.events) {
+                combined.observe(event);
+            }
+            assert!(!tail.more && combined == reader.context_snapshot()?);
+            println!("native cursor survived restoration");
+        }
+        Err(agentamer::transcript::Error::Reset) => {
+            println!("native source reset on restore, full reconciliation verified")
+        }
+        Err(e) => return Err(e.into()),
+    }
     println!("load, identity, permission, end_turn, shutdown verified");
     std::fs::write(root.join("identity"), info.session_id)?;
 
@@ -127,6 +206,37 @@ async fn main() -> anyhow::Result<()> {
     app.shutdown().await?;
     println!("cancel verified");
 
+    // No MCP descriptor and no response ID. Neither source should invent activity.
+    std::fs::write(root.join("no-mcp"), b"")?;
+    let mut without_mcp = config("unused");
+    without_mcp.mcp_servers.clear();
+    let mut app = spawn(&command, without_mcp)?;
+    let negative = ready(&mut app).await;
+    assert!(
+        app.handle
+            .prompt("Reply ok".into(), PromptOrigin::Person)
+            .await
+            .is_ok()
+    );
+    loop {
+        match app.events.recv().await {
+            Some(AcpEvent::TurnEnded {
+                stop_reason: Some(StopReason::EndTurn),
+                error: None,
+                ..
+            }) => break,
+            Some(
+                AcpEvent::PermissionRequested { .. }
+                | AcpEvent::Closed { .. }
+                | AcpEvent::TurnEnded { .. },
+            )
+            | None => anyhow::bail!("no-MCP control failed"),
+            _ => {}
+        }
+    }
+    app.shutdown().await?;
+    verify(&root, &negative.session_id, 0, true)?;
+    std::fs::remove_file(root.join("no-mcp"))?;
     let mut child = tokio::process::Command::new(&command[0])
         .args(&command[1..])
         .stdin(Stdio::piped())
