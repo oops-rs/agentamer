@@ -1,6 +1,6 @@
 # Compatibility
 
-Agentamer 0.2.0 uses Rust 2024 and has an MSRV of 1.95. The locked graph
+Agentamer 0.3.0 uses Rust 2024 and has an MSRV of 1.95. The locked graph
 is checked with Rust 1.95.0. Use a Tokio runtime with I/O and time enabled
 for PTY sessions and async harness operations.
 

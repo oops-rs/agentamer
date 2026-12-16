@@ -1,6 +1,6 @@
 # Explicit native content reading
 
-This unreleased feature is additive to the [0.2 metadata interface](transcripts.md).
+The 0.3.0 content feature is additive to the [0.2 metadata interface](transcripts.md).
 To read sensitive text, enable `transcript-content` **and** at least one native
 reader, then call `Transcript::content()`. No new crate dependencies are needed.
 The flag on its own enables no parser. Rust feature unification can make the

@@ -1,6 +1,6 @@
 [package]
 name = "agentamer"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -8,6 +8,8 @@ description = "A Rust library for hosting, controlling and observing AI coding a
 repository = "https://github.com/oops-rs/agentamer"
 documentation = "https://docs.rs/agentamer"
 readme = "README.md"
+# Keep raw development measurements in Git alongside the benchmark workspace.
+exclude = ["/docs/content-bench/*.csv.gz"]
 keywords = ["agent", "pty", "terminal", "codex", "claude"]
 categories = ["command-line-interface", "development-tools", "os"]
 

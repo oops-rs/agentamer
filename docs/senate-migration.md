@@ -6,7 +6,7 @@ The reference is Senate `3f4867694738c580a0ffab9561d5f4d644155e98`, under
 defaults disabled and rusqlite 0.39 bundled. Enable transcript features
 explicitly and keep one SQLite native library. Leave ACP records in Senate.
 
-## Content follow-up for Roadmap 04 (unreleased)
+## Content follow-up for Roadmap 04 (0.3.0)
 
 The original table below describes 0.2. For the [content candidate](content.md)
 the read-only reference was eca8ae4b. Start by shadowing timeline/codex.rs,

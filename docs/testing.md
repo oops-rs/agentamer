@@ -123,7 +123,7 @@ For integrated measurements and the full publication sequence see
 [release review](release-review.md), [resource ablation](rc-perf.md) and
 [registry compatibility](rc-compatibility.md).
 
-## Content feature (unreleased)
+## Content feature (0.3.0)
 
 Run `bash scripts/check-features.sh`, then `cargo test --locked --all-features`
 and the packaged consumer. The content-specific checks use only synthetic

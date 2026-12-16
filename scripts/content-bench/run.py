@@ -3,6 +3,7 @@ import argparse
 import os
 from pathlib import Path
 import shutil
+import tomllib
 import subprocess
 import sys
 import tempfile
@@ -23,7 +24,13 @@ with tempfile.TemporaryDirectory() as build:
     project = Path(build) / "scripts/content-bench"
     (Path(build) / "tests").mkdir()
     shutil.copytree(here / "src", project / "src")
-    shutil.copy(here / "Cargo.lock", project)
+    # Keep transitive resolutions pinned for both old and candidate path crates.
+    lock = (here / "Cargo.lock").read_text()
+    version = tomllib.loads((args.repo / "Cargo.toml").read_text())["package"]["version"]
+    entry, = (p for p in tomllib.loads(lock)["package"] if p["name"] == "agentamer")
+    def header(v):
+        return f'name = "agentamer"\nversion = "{v}"'
+    (project / "Cargo.lock").write_text(lock.replace(header(entry["version"]), header(version), 1))
     shutil.copy(here.parents[1] / "tests/agy_schema.sql", Path(build) / "tests")
     manifest = (here / "Cargo.toml").read_text().replace("../..", args.repo.resolve().as_posix())
     (project / "Cargo.toml").write_text(manifest)

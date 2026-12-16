@@ -1,10 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (local release candidate)
 
 - Added explicit content pages for selected Codex, Claude and agy sources.
   Combine `transcript-content` with a reader. Existing metadata consumers
   keep the same defaults. See [privacy and limits](docs/content.md).
+- Read physical history, the newest page, older pages or incremental appends.
+  Native IDs and ordered blocks support application-owned tool correlation.
+  Content is sensitive. Attachment references are inert and reasoning bodies
+  are excluded.
+- Keep content bookmarks separate from 0.2 metadata cursors. On Reset discard
+  the affected projection and reconcile from a trusted source. Historical edits
+  outside the validation horizon still require a fresh scan.
 
 ## 0.2.0
 
