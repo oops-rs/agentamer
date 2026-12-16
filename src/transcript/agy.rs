@@ -32,7 +32,7 @@ impl Tail {
         if self.0.len() == 2 {
             self.0.pop_front();
         }
-        self.0.push_back((row.idx, row.digest));
+        self.0.push_back(row.mark());
     }
 }
 
@@ -136,12 +136,28 @@ struct Record {
     idx: i64,
     kind: i64,
     status: i64,
-    digest: [u8; 16],
+    format: i64,
+    length: Option<i64>,
     metadata: Vec<u8>,
     data: Vec<u8>,
     issue: Option<Diagnostic>,
 }
 impl Record {
+    fn mark(&self) -> (i64, [u8; 16]) {
+        let mut hash = Sha256::new();
+        for n in [
+            self.kind,
+            self.status,
+            self.format,
+            self.length.unwrap_or(-1),
+            self.metadata.len() as i64,
+        ] {
+            hash.update(n.to_le_bytes());
+        }
+        hash.update(&self.metadata);
+        hash.update(&self.data);
+        (self.idx, short(hash))
+    }
     fn read(row: &Row<'_>, limits: Limits, batch: &mut Batch) -> rusqlite::Result<Self> {
         let idx = row.get(0)?;
         let kind: i64 = row.get(1)?;
@@ -157,24 +173,12 @@ impl Record {
             Some(n) if n > limits.record_bytes as i64 => Some(Diagnostic::Oversized),
             _ => None,
         };
-        let mut hash = Sha256::new();
-        for n in [
-            kind,
-            status,
-            format,
-            length.unwrap_or(-1),
-            metadata.len() as i64,
-        ] {
-            hash.update(n.to_le_bytes())
-        }
-        hash.update(&metadata);
-        hash.update(&data);
-        let digest = short(hash);
         Ok(Self {
             idx,
             kind,
             status,
-            digest,
+            format,
+            length,
             metadata,
             data,
             issue,
@@ -207,7 +211,7 @@ fn verify(
     for expected in tail.0.iter().rev() {
         let row = rows.next().map_err(sql)?.ok_or(Error::Reset)?;
         let record = Record::read(row, limits, batch).map_err(sql)?;
-        if *expected != (record.idx, record.digest) {
+        if *expected != record.mark() {
             return Err(Error::Reset);
         }
     }

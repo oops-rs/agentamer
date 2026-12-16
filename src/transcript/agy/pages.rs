@@ -56,36 +56,36 @@ pub(in crate::transcript) fn content_page(
         .map_err(sql)?;
     let start = batch.bytes_read;
     let mut records = VecDeque::new();
-    let mut low = None;
-    let mut high = None;
-    let mut penultimate = None;
+    // Only the first and final two rows enter cursor reconciliation.
+    // Keep these candidates in ascending order and hash each survivor once.
+    let mut edges = VecDeque::with_capacity(3);
     while let Some(row) = next(&mut rows, limits, &mut batch)? {
-        if low.is_some() && batch.bytes_read - start > limits.bytes as u64 {
+        if !edges.is_empty() && batch.bytes_read - start > limits.bytes as u64 {
             break;
         }
-        let mark = (row.idx, row.digest);
         let decoded = row.decode(&id.0, source, true);
         let [first, second] = decoded.blocks;
         let primary = ContentRecord::new(decoded.first, first);
         let extra = decoded.second.map(|e| ContentRecord::new(e, second));
+        if edges.len() == 3 {
+            edges.remove(1);
+        }
         if reverse {
-            low = Some(mark);
-            if high.is_some() {
-                penultimate.get_or_insert(mark);
-            } else {
-                high = Some(mark);
-            }
+            edges.push_front(row);
             if let Some(record) = extra {
                 records.push_front(record);
             }
             records.push_front(primary);
         } else {
-            low.get_or_insert(mark);
-            penultimate = high.replace(mark);
+            edges.push_back(row);
             records.push_back(primary);
             records.extend(extra);
         }
     }
+    let mut marks = edges.into_iter().map(|row| row.mark());
+    let low = marks.next();
+    let high = marks.next_back().or(low);
+    let penultimate = marks.next().or(low.filter(|_| high != low));
     let edge = |tail, before| {
         let mut result = cursor.clone();
         result.session = Some(id.0.clone());
@@ -110,7 +110,7 @@ pub(in crate::transcript) fn content_page(
         let mut rows = prior
             .query([first.0, limits.record_bytes as i64])
             .map_err(sql)?;
-        let prev = next(&mut rows, limits, &mut batch)?.map(|row| (row.idx, row.digest));
+        let prev = next(&mut rows, limits, &mut batch)?.map(|row| row.mark());
         let earlier = prev.map(|p| edge(Tail([p, first].into()), true));
         let mut tail = Tail::default();
         tail.0.extend(penultimate.or(prev));
