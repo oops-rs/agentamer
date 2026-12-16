@@ -1,0 +1,10 @@
+PRAGMA user_version=1;
+CREATE TABLE trajectory_meta(trajectory_id TEXT PRIMARY KEY, cascade_id TEXT, trajectory_type INTEGER, source INTEGER);
+INSERT INTO trajectory_meta VALUES ('root','demo',1,0);
+CREATE TABLE trajectory_metadata_blob(id TEXT PRIMARY KEY, data BLOB);
+INSERT INTO trajectory_metadata_blob VALUES('main', X'');
+CREATE TABLE parent_references(idx INTEGER PRIMARY KEY, data BLOB);
+CREATE TABLE executor_metadata(idx INTEGER PRIMARY KEY, data BLOB);
+CREATE TABLE battle_mode_infos(idx INTEGER PRIMARY KEY, data BLOB);
+CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, has_subtrajectory NUMERIC, metadata BLOB, error_details BLOB, permissions BLOB, task_details BLOB, render_info BLOB, step_payload BLOB, step_format INTEGER);
+CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB, size INTEGER NOT NULL DEFAULT 0);

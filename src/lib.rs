@@ -28,3 +28,10 @@ pub mod harness;
 
 #[cfg(feature = "acp")]
 pub mod acp;
+
+#[cfg(any(
+    feature = "transcript-codex",
+    feature = "transcript-claude",
+    feature = "transcript-agy"
+))]
+pub mod transcript;

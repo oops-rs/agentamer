@@ -50,3 +50,10 @@ The [real agent probe](real-acp.md) covers agy 1.5.31 on macOS with a local
 synthetic provider. Other ACP agents and Windows and Linux execution need
 separate acceptance. Windows workspace writes are disabled. See the
 [service limitations](acp-services.md).
+
+## Optional transcript readers
+
+Private formats can change independently of the harness control APIs.
+See [Codex](codex-format.md), [Claude](claude-format.md), [agy](agy-format.md)
+and [installed binary probes](real-transcripts.md). The agy harness itself
+continues to provide paths without opening SQLite.

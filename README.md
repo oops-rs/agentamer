@@ -194,3 +194,9 @@ consumer test.
 ## 13. License
 
 [MIT](LICENSE) © 2026 Wendell Wang.
+
+## Read-only native transcripts
+
+Enable `transcript-codex`, `transcript-claude` or `transcript-agy` with
+defaults disabled to observe selected files without launching an agent.
+See [incremental reading and usage semantics](docs/transcripts.md).

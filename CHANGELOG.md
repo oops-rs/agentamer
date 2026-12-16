@@ -5,6 +5,8 @@
 - Added the optional terminal-free ACP v1 client, strict session restoration,
   permission callbacks, opt-in host services and live metadata.
 - Added a separate scripted ACP test feature and standalone consumer example.
+- Added optional metadata-only Codex, Claude Code and agy readers, bounded
+  incremental cursors, context summaries and opt-in tool fingerprints.
 
 ## 0.1.1
 

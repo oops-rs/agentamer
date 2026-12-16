@@ -109,3 +109,12 @@ The temporary crate combines the two feature sets and checks that reported
 occupancy, last request input and compaction counts stay independent.
 The [agy fixture](real-acp.md) can also verify the same native session
 through a separate read-only process after shutdown.
+
+## Transcript gates
+
+Run `cargo test --locked --no-default-features --features transcript-codex,transcript-claude,transcript-agy`
+and repeat for each feature alone. For an explicitly authorized synthetic file run
+`cargo run --locked --all-features --example observe -- codex /absolute/path`
+or substitute claude or agy. See [runtime tests](real-transcripts.md),
+[differential fixtures](senate-migration.md), [benchmarks](transcript-benchmarks.md)
+and [dependency checks](transcript-sizes.md).

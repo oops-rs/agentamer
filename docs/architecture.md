@@ -139,3 +139,11 @@ transport and revalidating replay semantics. This implementation keeps
 the small decoded v1 subset under direct test. Future schema evolution
 requires explicit review. No external SDK size or performance is inferred.
 See [feature comparisons](acp-sizes.md) and [session workloads](acp-perf.md).
+
+## Transcript observation
+
+[Transcript readers](transcripts.md) depend on native file formats only.
+The three independent feature gates share a synchronous event and statistics
+layer. SQLite is isolated to agy. Contrast full scans with bounded polling
+in the [benchmarks](transcript-benchmarks.md) and [consumer builds](transcript-sizes.md).
+The [migration guide](senate-migration.md) keeps application policy outside the crate.
