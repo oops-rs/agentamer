@@ -6,6 +6,39 @@ fn valid(id: &str) -> bool {
     !id.trim().is_empty() && id.len() <= 4096 && !id.contains(char::is_control)
 }
 
+// Unsupported extensions are ignored. A malformed known replay item must
+// not appear to have restored valid history.
+fn valid_replay(update: &Value) -> bool {
+    match update["sessionUpdate"].as_str() {
+        Some("agent_message_chunk" | "user_message_chunk" | "agent_thought_chunk") => {
+            let content = &update["content"];
+            match content["type"].as_str() {
+                Some("text") => content["text"].is_string(),
+                Some("image" | "audio") => {
+                    content["data"].is_string() && content["mimeType"].is_string()
+                }
+                Some("resource") => content["resource"]["uri"].is_string(),
+                Some("resource_link") => content["uri"].is_string(),
+                _ => false,
+            }
+        }
+        Some("tool_call" | "tool_call_update") => {
+            update["toolCallId"].as_str().is_some_and(valid)
+                && update.get("content").is_none_or(Value::is_array)
+                && update.get("status").is_none_or(Value::is_string)
+        }
+        Some("usage_update") => update["used"].is_u64() && update["size"].is_u64(),
+        Some("plan") => update["entries"].is_array(),
+        Some("available_commands_update") => update["availableCommands"].is_array(),
+        Some("config_option_update" | "config_options_update") => {
+            update["configOptions"].is_array()
+        }
+        Some("current_mode_update") => update["currentModeId"].is_string(),
+        Some(other) => valid(other),
+        None => false,
+    }
+}
+
 fn pairs(value: &Value) -> bool {
     value.as_array().is_some_and(|pairs| {
         pairs
@@ -93,7 +126,7 @@ impl Engine {
                         if params["sessionId"].as_str() != Some(&self.session_id) {
                             return Err(IdentityMismatch);
                         }
-                        if !params["update"]["sessionUpdate"].is_string() {
+                        if !valid_replay(&params["update"]) {
                             return Err(Ambiguous);
                         }
                         replay = true;
@@ -128,11 +161,14 @@ impl Engine {
             self.config.cwd.is_absolute() && self.config.cwd.to_str().is_some(),
             "invalid ACP workspace"
         );
+        if let Some(w) = &self.workspace {
+            w.root()?;
+        }
         let params = json!({
             "protocolVersion": PROTOCOL_VERSION,
             "clientCapabilities": {
                 "fs": {
-                    "readTextFile": self.config.read_files,
+                    "readTextFile": self.config.readable(),
                     "writeTextFile": self.config.writable()
                 },
                 "terminal": self.config.executable()

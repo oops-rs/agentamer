@@ -1,6 +1,5 @@
 //! Which `session/request_permission` requests a person must answer, and
-//! which the client answers itself. The policy also bounds the client's own
-//! `fs/*` and `terminal/*` services ([`Policy::may_write`], [`Policy::may_run`]).
+//! which the client answers itself. Host services have separate authorization.
 
 use std::fmt;
 use std::str::FromStr;
@@ -86,8 +85,7 @@ impl Policy {
         }
     }
 
-    /// Replace the built-in permission decision with host logic. The mode
-    /// still bounds file writes and terminal creation. For asynchronous or
+    /// Replace the built-in permission decision with host logic. Host services are independent. For asynchronous or
     /// remote approval, return Verdict::Ask and resolve through the handle.
     pub fn with_decider(
         mut self,
@@ -128,15 +126,6 @@ impl Policy {
             }
             _ => answer,
         }
-    }
-    pub fn may_write(&self) -> bool {
-        self.mode == PermissionMode::AllowAll
-    }
-    pub fn may_run(&self) -> bool {
-        self.mode == PermissionMode::AllowAll
-    }
-    pub fn may_leave_workspace(&self) -> bool {
-        false
     }
     pub fn describe(&self) -> &'static str {
         if self.decider.is_some() {
@@ -194,9 +183,6 @@ mod tests {
         assert_eq!(read_only.decide(&read), selected("once"));
         assert_eq!(read_only.decide(&edit), selected("no"));
         assert_eq!(read_only.decide(&exec), selected("no"));
-        assert!(!read_only.may_write() && !read_only.may_run());
-        assert!(!all.may_leave_workspace() && !auto.may_leave_workspace());
-        assert!(!auto.may_write() && !ask.may_run() && all.may_write() && all.may_run());
     }
 
     #[test]

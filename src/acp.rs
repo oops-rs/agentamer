@@ -16,6 +16,8 @@ pub mod protocol;
 mod rpc;
 mod terminal;
 
-pub use client::{AcpHandle, Config, SessionStart, Spawned, spawn, start};
+pub use client::{
+    AcpHandle, Config, HostAction, HostDecision, HostRequest, SessionStart, Spawned, spawn, start,
+};
 pub use permission::{PermissionMode, Policy, Verdict};
 pub use protocol::*;

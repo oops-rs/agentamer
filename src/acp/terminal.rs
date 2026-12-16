@@ -11,8 +11,8 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::sync::{oneshot, watch};
 
+use super::HostAction;
 use super::fs::Workspace;
-use super::permission::Policy;
 use super::rpc::RpcError;
 
 /// Without an `outputByteLimit`, keep this much.
@@ -126,30 +126,13 @@ fn array<'a>(params: &'a Value, key: &str) -> Result<&'a [Value], RpcError> {
 }
 
 impl Terminals {
-    pub async fn create(
-        &self,
-        params: &Value,
-        workspace: &Workspace,
-        policy: &Policy,
-    ) -> Result<Value, RpcError> {
-        if !policy.may_run() {
-            return Err(RpcError::new(
-                -32003,
-                "this session is read-only: the client runs no commands",
-            ));
-        }
+    pub(super) fn prepare(params: &Value, workspace: &Workspace) -> Result<HostAction, RpcError> {
         let command = params
             .get("command")
             .and_then(Value::as_str)
             .filter(|command| !command.trim().is_empty())
             .ok_or_else(|| RpcError::invalid_params("missing command"))?;
 
-        let permit = Arc::new(
-            self.slots
-                .clone()
-                .try_acquire_owned()
-                .map_err(|_| RpcError::new(-32002, "terminal limit reached"))?,
-        );
         let cwd = workspace.cwd(params.get("cwd"))?;
         let limit = match params.get("outputByteLimit") {
             None => DEFAULT_LIMIT,
@@ -172,6 +155,84 @@ impl Terminals {
                 return Err(invalid());
             }
         }
+        // Never resolve the executable using the process environment supplied by the peer.
+        let raw = std::path::Path::new(command);
+        let executable = if raw.is_absolute() {
+            raw.to_owned()
+        } else if command.contains('/') {
+            cwd.join(raw)
+        } else {
+            ["/usr/bin", "/bin"]
+                .into_iter()
+                .map(|dir| std::path::Path::new(dir).join(raw))
+                .find(|p| p.is_file())
+                .ok_or_else(invalid)?
+        };
+        let command = executable.canonicalize().map_err(|_| invalid())?;
+        if !command.is_file() {
+            return Err(invalid());
+        }
+        #[cfg(windows)]
+        if !command
+            .extension()
+            .is_some_and(|ext| ext.to_string_lossy().eq_ignore_ascii_case("exe"))
+        {
+            return Err(invalid());
+        }
+        let command = command.to_str().ok_or_else(invalid)?.to_owned();
+        let args = array(params, "args")?
+            .iter()
+            .map(|arg| {
+                arg.as_str()
+                    .filter(|s| s.len() <= 32768 && !s.contains('\0'))
+                    .map(str::to_owned)
+                    .ok_or_else(invalid)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut env = Vec::new();
+        for item in array(params, "env")? {
+            let name = item["name"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 256 && !s.contains(['=', '\0']))
+                .ok_or_else(invalid)?;
+            let value = item["value"]
+                .as_str()
+                .filter(|s| s.len() <= 32768 && !s.contains('\0'))
+                .ok_or_else(invalid)?;
+            if env
+                .iter()
+                .any(|(k, _): &(String, String)| k.eq_ignore_ascii_case(name))
+            {
+                return Err(invalid());
+            }
+            env.push((name.to_owned(), value.to_owned()));
+        }
+        Ok(HostAction::Terminal {
+            command,
+            args,
+            cwd,
+            env,
+            output_byte_limit: limit,
+        })
+    }
+
+    pub(super) fn launch(&self, action: HostAction) -> Result<Value, RpcError> {
+        let HostAction::Terminal {
+            command,
+            args,
+            cwd,
+            env,
+            output_byte_limit: limit,
+        } = action
+        else {
+            return Err(invalid());
+        };
+        let permit = Arc::new(
+            self.slots
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| RpcError::new(-32002, "terminal limit reached"))?,
+        );
         let mut process = Command::new(command);
         process
             .env_clear()
@@ -182,24 +243,7 @@ impl Terminals {
             .kill_on_drop(true);
         #[cfg(unix)]
         process.process_group(0).env("PATH", "/usr/bin:/bin");
-        for arg in array(params, "args")? {
-            process.arg(
-                arg.as_str()
-                    .filter(|s| s.len() <= 32768 && !s.contains('\0'))
-                    .ok_or_else(invalid)?,
-            );
-        }
-        for item in array(params, "env")? {
-            let name = item["name"]
-                .as_str()
-                .filter(|s| !s.is_empty() && s.len() <= 256 && !s.contains(['=', '\0']))
-                .ok_or_else(invalid)?;
-            let value = item["value"]
-                .as_str()
-                .filter(|s| s.len() <= 32768 && !s.contains('\0'))
-                .ok_or_else(invalid)?;
-            process.env(name, value);
-        }
+        process.args(args).envs(env);
         let mut child = process
             .spawn()
             .map_err(|_| RpcError::new(-32002, "terminal spawn failed"))?;
@@ -361,20 +405,24 @@ impl Terminals {
 }
 #[cfg(all(test, unix))]
 mod tests {
-    use super::super::permission::PermissionMode;
+    impl Terminals {
+        async fn create(&self, params: &Value, workspace: &Workspace) -> Result<Value, RpcError> {
+            let (action, target) = workspace.prepare("terminal/create", params)?;
+            workspace.execute(action, target, self).await
+        }
+    }
     use super::*;
 
     #[tokio::test]
     async fn output_is_captured_truncated_and_the_exit_reported() {
         let dir = tempfile::tempdir().unwrap();
         let workspace = Workspace::new(dir.path());
-        let policy = Policy::new(PermissionMode::AllowAll);
+
         let terminals = Terminals::default();
         let created = terminals
             .create(
                 &json!({"command": "printf", "args": ["héllo world"], "outputByteLimit": 6}),
                 &workspace,
-                &policy,
             )
             .await
             .unwrap();
@@ -393,13 +441,12 @@ mod tests {
     async fn cleared_environment_and_kill() {
         let dir = tempfile::tempdir().unwrap();
         let workspace = Workspace::new(dir.path());
-        let policy = Policy::new(PermissionMode::AllowAll);
+
         let terminals = Terminals::default();
         let created = terminals
             .create(
                 &json!({"command": "/usr/bin/env", "env": [{"name":"GREETING","value":"hi"}]}),
                 &workspace,
-                &policy,
             )
             .await
             .unwrap();
@@ -413,11 +460,7 @@ mod tests {
         assert!(!text.lines().any(|s| s.starts_with("HOME=")));
 
         let long = terminals
-            .create(
-                &json!({"command": "sleep", "args": ["30"]}),
-                &workspace,
-                &policy,
-            )
+            .create(&json!({"command": "sleep", "args": ["30"]}), &workspace)
             .await
             .unwrap();
         let id = json!({"terminalId": long["terminalId"]});
@@ -430,22 +473,13 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(exit["signal"], "SIGKILL");
-
-        let refused = terminals
-            .create(
-                &json!({"command": "true"}),
-                &workspace,
-                &Policy::new(PermissionMode::ReadOnly),
-            )
-            .await;
-        assert!(refused.is_err());
     }
 
     #[tokio::test]
     async fn shell_is_never_implicit_and_shutdown_unblocks_waiters() {
         let dir = tempfile::tempdir().unwrap();
         let workspace = Workspace::new(dir.path());
-        let policy = Policy::new(PermissionMode::AllowAll);
+
         let terminals = Terminals::default();
         for params in [
             json!({"command":"echo hi"}),
@@ -453,19 +487,10 @@ mod tests {
             json!({"command":"true","env":[{"name":"A=B","value":"x"}]}),
             json!({"command":"true","args":[false]}),
         ] {
-            assert!(
-                terminals
-                    .create(&params, &workspace, &policy)
-                    .await
-                    .is_err()
-            );
+            assert!(terminals.create(&params, &workspace).await.is_err());
         }
         let id = terminals
-            .create(
-                &json!({"command":"sleep","args":["30"]}),
-                &workspace,
-                &policy,
-            )
+            .create(&json!({"command":"sleep","args":["30"]}), &workspace)
             .await
             .unwrap();
         let (a, b, ()) = tokio::join!(biased;terminals.wait_for_exit(&id),terminals.wait_for_exit(&id),terminals.shutdown());
@@ -478,21 +503,21 @@ mod tests {
     async fn unreleased_exits_consume_slots_until_release() {
         let dir = tempfile::tempdir().unwrap();
         let workspace = Workspace::new(dir.path());
-        let policy = Policy::new(PermissionMode::AllowAll);
+
         let t = Terminals::default();
         let cmd = json!({"command":"printf","args":["二x"],"outputByteLimit":2});
         let mut ids = vec![];
         for _ in 0..8 {
-            let id = t.create(&cmd, &workspace, &policy).await.unwrap();
+            let id = t.create(&cmd, &workspace).await.unwrap();
             t.wait_for_exit(&id).await.unwrap();
             assert_eq!(t.output(&id).unwrap()["output"], "x");
             assert!(!ids.contains(&id));
             ids.push(id);
         }
-        assert!(t.create(&cmd, &workspace, &policy).await.is_err());
+        assert!(t.create(&cmd, &workspace).await.is_err());
         t.release(&ids[0]).unwrap();
         assert!(t.release(&ids[0]).is_err());
-        let new = t.create(&cmd, &workspace, &policy).await.unwrap();
+        let new = t.create(&cmd, &workspace).await.unwrap();
         assert!(!ids.contains(&new));
         t.shutdown().await;
         assert_eq!(t.slots.available_permits(), 8);

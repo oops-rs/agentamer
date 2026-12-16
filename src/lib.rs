@@ -35,3 +35,10 @@ pub mod acp;
     feature = "transcript-agy"
 ))]
 pub mod transcript;
+
+#[cfg(any(
+    feature = "acp",
+    feature = "transcript-codex",
+    feature = "transcript-claude"
+))]
+mod checked_json;

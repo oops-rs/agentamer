@@ -47,6 +47,9 @@ fn scripted(
     config.read_files = capabilities;
     config.write_files = capabilities;
     config.terminal = capabilities;
+    if capabilities && mode != PermissionMode::ReadOnly {
+        config.authorize_host(|_| async { HostDecision::Allow });
+    }
     let spawned = start(read, write, config, None);
     Session {
         handle: spawned.handle,

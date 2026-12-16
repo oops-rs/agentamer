@@ -402,3 +402,65 @@ async fn grants_are_bound_to_a_single_connection_and_option() {
     assert_eq!(peer.recv().await["result"]["outcome"]["optionId"], "a");
     new.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn malformed_history_and_termination_do_not_restore() {
+    for update in [
+        json!({"sessionUpdate":"agent_message_chunk","content":false}),
+        json!({"sessionUpdate":"tool_call","toolCallId":""}),
+        json!({"sessionUpdate":"usage_update","size":42}),
+    ] {
+        let (mut p, a) = Peer::new(require());
+        p.init(true).await;
+        p.setup("session/load").await;
+        p.send(json!({"method":"session/update","params":{"sessionId":"prior","update":update}}))
+            .await;
+        p.failed(a, LoadFailure::Ambiguous).await;
+    }
+    let (mut p, a) = Peer::new(prefer());
+    p.init(true).await;
+    p.setup("session/load").await;
+    drop(p);
+    assert_eq!(
+        a.task
+            .await
+            .unwrap()
+            .unwrap_err()
+            .downcast_ref::<LoadFailure>(),
+        Some(&LoadFailure::Ambiguous)
+    );
+    let (mut p, mut a) = Peer::new(prefer());
+    p.init(true).await;
+    p.setup("session/load").await;
+    assert!(a.handle.send(AcpCommand::Cancel));
+    a.task.await.unwrap().unwrap();
+    while let Some(event) = a.events.recv().await {
+        assert!(!matches!(event, AcpEvent::Ready(_)))
+    }
+    assert_eq!(p.0.read_line(&mut String::new()).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn queued_prompts_cannot_consume_the_cancellation_slot() {
+    let (mut p, mut a) = Peer::new(SessionStart::New);
+    p.init(false).await;
+    let id = p.setup("session/new").await;
+    p.send(json!({"id":id,"result":{"sessionId":"native"}}))
+        .await;
+    assert!(matches!(a.events.recv().await, Some(AcpEvent::Ready(_))));
+    let submit = || {
+        a.handle.send(AcpCommand::Prompt {
+            text: "fixture".into(),
+            origin: PromptOrigin::Person,
+            reply: None,
+        })
+    };
+    for _ in 0..63 {
+        assert!(submit())
+    }
+    assert!(!submit());
+    assert!(a.handle.send(AcpCommand::Cancel));
+    assert_eq!(p.recv().await["method"], "session/prompt");
+    assert_eq!(p.recv().await["method"], "session/cancel");
+    a.shutdown().await.unwrap();
+}

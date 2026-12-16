@@ -20,6 +20,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
+mod host;
 mod setup;
 use super::fs::Workspace;
 use super::permission::{Policy, Verdict};
@@ -30,6 +31,7 @@ use super::protocol::{
 };
 use super::rpc::{self, Incoming, Outgoing, RpcError};
 use super::terminal::Terminals;
+pub use host::{HostAction, HostDecision, HostRequest};
 
 /// How long `initialize` and `session/new|load` may take (an agent may
 /// download a model catalog or replay a long history).
@@ -56,10 +58,12 @@ pub struct Config {
     pub policy: Policy,
     pub session: SessionStart,
     pub setup_timeout: Duration,
+    pub authorization_timeout: Duration,
+    authorizer: Option<host::Authorizer>,
     pub read_files: bool,
     pub write_files: bool,
     pub terminal: bool,
-    /// By default the agent process receives the launching environment.
+    /// Clear the launching environment before applying env entries (default true).
     pub clear_env: bool,
     pub env: Vec<(OsString, OsString)>,
     pub client_name: String,
@@ -74,20 +78,25 @@ impl Config {
             policy: Policy::new(PermissionMode::Ask),
             session: SessionStart::New,
             setup_timeout: SETUP_TIMEOUT,
+            authorization_timeout: Duration::from_secs(60),
+            authorizer: None,
             read_files: false,
             write_files: false,
             terminal: false,
-            clear_env: false,
+            clear_env: true,
             env: Vec::new(),
             client_name: "agentamer".into(),
             client_version: env!("CARGO_PKG_VERSION").into(),
         }
     }
+    fn readable(&self) -> bool {
+        self.read_files && self.authorizer.is_some()
+    }
     fn writable(&self) -> bool {
-        cfg!(unix) && self.write_files && self.policy.may_write()
+        cfg!(unix) && self.write_files && self.authorizer.is_some()
     }
     fn executable(&self) -> bool {
-        self.terminal && self.policy.may_run()
+        self.terminal && self.authorizer.is_some()
     }
 }
 
@@ -112,7 +121,17 @@ impl AcpHandle {
         {
             return false;
         }
-        self.commands.try_send(command).is_ok()
+        let Ok(slot) = self.commands.try_reserve() else {
+            return false;
+        };
+        // Ordinary traffic must leave the final queue slot for cancellation.
+        if self.commands.capacity() == 0
+            && !matches!(command, AcpCommand::Cancel | AcpCommand::Shutdown)
+        {
+            return false;
+        }
+        slot.send(command);
+        true
     }
 
     /// Acknowledges local acceptance only. A lost reply does not prove non-execution.
@@ -199,7 +218,7 @@ where
         out,
         incoming,
         events,
-        workspace: (config.read_files || config.writable() || config.executable())
+        workspace: (config.readable() || config.writable() || config.executable())
             .then(|| Workspace::new(&config.cwd)),
         terminals: Terminals::default(),
         config,
@@ -210,7 +229,9 @@ where
         failed: AtomicBool::new(false),
         cancelling: false,
         waiters: tokio::task::JoinSet::new(),
+        waiting_ids: HashMap::new(),
         permissions: HashMap::new(),
+        approvals: host::Approvals::new(),
 
         turn: None,
         turns: 0,
@@ -231,6 +252,7 @@ where
         let result = engine.run(received).await;
         engine.ready.store(false, Ordering::Release);
         drop(guard);
+        engine.approvals.jobs.shutdown().await;
         engine.waiters.shutdown().await;
         engine.terminals.shutdown().await;
         if let Some(child) = child.0.as_mut()
@@ -277,8 +299,10 @@ struct Engine {
     ready: Arc<AtomicBool>,
     failed: AtomicBool,
     cancelling: bool,
-    waiters: tokio::task::JoinSet<anyhow::Result<()>>,
+    waiters: tokio::task::JoinSet<Result<Value, RpcError>>,
+    waiting_ids: HashMap<tokio::task::Id, Value>,
     permissions: HashMap<u64, Waiting>,
+    approvals: host::Approvals,
 
     /// The running turn: its number and the RPC ID of its `session/prompt`.
     turn: Option<(u64, u64)>,
@@ -341,22 +365,28 @@ impl Engine {
                 !self.failed.load(Ordering::Relaxed),
                 "ACP event queue exhausted"
             );
+            // A callback may synchronously enqueue Cancel and then return Allow.
+            // Always consume already queued control and peer termination first.
             tokio::select! {
+                biased;
                 _ = events.closed() => return Ok(()),
-                Some(result) = self.waiters.join_next(), if !self.waiters.is_empty() => {
-                    result.map_err(|_|anyhow::anyhow!("ACP terminal waiter failed"))??;
-                }
                 command = commands.recv() => {
                     let Some(command) = command else { return Ok(()) };
-                    if !self.on_command(command)? {
-                        return Ok(());
-                    }
+                    if !self.on_command(command)? {return Ok(())}
                 }
                 message = self.incoming.recv() => {
                     let Some(message) = message else {
                         anyhow::bail!("the ACP agent closed its connection");
                     };
                     self.on_incoming(message?).await?;
+                }
+                Some(result) = self.waiters.join_next_with_id(), if !self.waiters.is_empty() => {
+                    let (task,result)=result.map_err(|_|anyhow::anyhow!("ACP terminal waiter failed"))?;
+                    let id=self.waiting_ids.remove(&task).context("unknown ACP waiter")?;
+                    self.out.respond(id,result)?;
+                }
+                Some(result) = self.approvals.jobs.join_next_with_id(), if !self.approvals.jobs.is_empty() => {
+                    self.finish_service(result).await?;
                 }
             }
         }
@@ -394,8 +424,10 @@ impl Engine {
             AcpCommand::Cancel => {
                 if self.turn.is_some() && !self.cancelling {
                     self.cancelling = true;
+                    self.terminals.release_all();
                     self.out
                         .notify("session/cancel", json!({"sessionId": self.session_id}))?;
+                    self.approvals.cancel(&self.out)?;
                     // The spec asks the client to answer waiting permission
                     // requests as cancelled once it cancels the turn.
                     let waiting: Vec<u64> = self.permissions.keys().copied().collect();
@@ -525,6 +557,7 @@ impl Engine {
         match call {
             Call::Prompt { turn } => {
                 if self.turn.is_some_and(|(running, _)| running == turn) {
+                    self.approvals.cancel(&self.out)?;
                     self.turn = None;
                     self.cancelling = false;
                     self.tool_calls.clear();
@@ -576,7 +609,9 @@ impl Engine {
 
     async fn on_request(&mut self, id: Value, method: &str, params: Value) -> anyhow::Result<()> {
         anyhow::ensure!(
-            !self.permissions.values().any(|w| w.rpc_id == id),
+            !self.permissions.values().any(|w| w.rpc_id == id)
+                && !self.approvals.contains(&id)
+                && !self.waiting_ids.values().any(|waiting| waiting == &id),
             "duplicate ACP request id"
         );
         if params["sessionId"].as_str() != Some(&self.session_id)
@@ -597,7 +632,6 @@ impl Engine {
                 .out
                 .respond(id, Err(RpcError::method_not_found(method)));
         }
-        let workspace = || self.workspace.as_ref().context("ACP workspace unavailable");
         let policy = self.config.policy.clone();
         let policy = &policy;
         let result = match method {
@@ -643,25 +677,24 @@ impl Engine {
                 }
                 return Ok(());
             }
-            "fs/read_text_file" if self.config.read_files => {
-                workspace()?.read(&params, policy).await
+            "fs/read_text_file" if self.config.readable() => {
+                return self.request_service(id, method, params);
             }
             "fs/write_text_file" if self.config.writable() => {
-                workspace()?.write(&params, policy).await
+                return self.request_service(id, method, params);
             }
-            "terminal/create" => self.terminals.create(&params, workspace()?, policy).await,
+            "terminal/create" => return self.request_service(id, method, params),
             "terminal/output" => self.terminals.output(&params),
             "terminal/kill" => self.terminals.kill(&params),
             "terminal/release" => self.terminals.release(&params),
             "terminal/wait_for_exit" => {
                 // Commands can run for minutes: answer from a task of its own.
                 let terminals = self.terminals.clone();
-                let out = self.out.clone();
                 anyhow::ensure!(self.waiters.len() < 32, "too many ACP terminal waiters");
-                self.waiters.spawn(async move {
-                    let result = terminals.wait_for_exit(&params).await;
-                    out.respond(id, result)
-                });
+                let job = self
+                    .waiters
+                    .spawn(async move { terminals.wait_for_exit(&params).await });
+                self.waiting_ids.insert(job.id(), id);
                 return Ok(());
             }
             other => Err(RpcError::method_not_found(other)),
