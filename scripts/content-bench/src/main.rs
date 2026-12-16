@@ -41,8 +41,17 @@ impl Case {
             _ => panic!(),
         }
     }
+    // Width zero selects mixed messages and results around common boundaries.
+    fn is_tool(&self, i: usize) -> bool {
+        self.tools || (self.width == 0 && i % 2 == 1)
+    }
     fn payload(&self, i: usize) -> String {
-        format!("{i:08}{}", "x".repeat(self.width - 8))
+        let width = if self.width == 0 {
+            [16, 31, 64, 257, 4095, 8193, 32767, 65537][i % 8]
+        } else {
+            self.width
+        };
+        format!("{i:08}{}", "x".repeat(width - 8))
     }
     fn fixture(&self, append: bool) {
         let range = if append {
@@ -59,7 +68,7 @@ impl Case {
             let tx = db.transaction().unwrap();
             for i in range {
                 let payload = self.payload(i);
-                let (kind, meta, data) = if self.tools {
+                let (kind, meta, data) = if self.is_tool(i) {
                     let call = [field(1, format!("c{i}").as_bytes()), field(2, b"demo")].concat();
                     (
                         132,
@@ -99,9 +108,9 @@ impl Case {
             }
             for i in range {
                 let s = self.payload(i);
-                if self.tools && self.format == "codex" {
+                if self.is_tool(i) && self.format == "codex" {
                     writeln!(f,r#"{{"type":"response_item","payload":{{"type":"function_call_output","call_id":"c{i}","output":"{s}"}}}}"#).unwrap();
-                } else if self.tools {
+                } else if self.is_tool(i) {
                     writeln!(f,r#"{{"type":"user","sessionId":"thread","uuid":"m{i}","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"c{i}","content":"{s}"}}]}}}}"#).unwrap();
                 } else if self.format == "codex" {
                     writeln!(f,r#"{{"type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"{s}"}}]}}}}"#).unwrap();
@@ -164,9 +173,9 @@ fn metadata(c: &Case) {
             stats.bytes += b.bytes_read;
             for e in black_box(&b.events) {
                 match e.kind {
-                    Kind::Message(Role::User) if !c.tools => stats.count += 1,
-                    Kind::ToolResult if c.tools => stats.count += 1,
-                    Kind::ToolCall if c.tools && c.format == "agy" => (),
+                    Kind::Message(Role::User) if !c.is_tool(stats.count) => stats.count += 1,
+                    Kind::ToolResult if c.is_tool(stats.count) => stats.count += 1,
+                    Kind::ToolCall if c.is_tool(stats.count) && c.format == "agy" => (),
                     Kind::SessionStarted | Kind::Metadata => (),
                     _ => panic!("unexpected event {:?} at {}", e.kind, e.position),
                 }

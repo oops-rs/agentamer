@@ -25,8 +25,19 @@ with tempfile.TemporaryDirectory() as build:
     (Path(build) / "tests").mkdir()
     shutil.copytree(here / "src", project / "src")
     # Keep transitive resolutions pinned for both old and candidate path crates.
-    lock = (here / "Cargo.lock").read_text()
+    # Reader features and target dependencies can change between snapshots.
+    # Prefer the lock that belongs to the implementation under test.
+    source_lock = args.repo / "scripts/content-bench/Cargo.lock"
     version = tomllib.loads((args.repo / "Cargo.toml").read_text())["package"]["version"]
+    if source_lock.is_file():
+        lock = source_lock.read_text()
+    elif version == "0.2.0":
+        # This release predates the standalone workload and uses the old graph.
+        lock = subprocess.check_output(
+            ["git", "show", "cde8cf0d9ef12020c13a7cd56d4d092d14d214ae:scripts/content-bench/Cargo.lock"],
+            text=True, cwd=here)
+    else:
+        lock = (here / "Cargo.lock").read_text()
     entry, = (p for p in tomllib.loads(lock)["package"] if p["name"] == "agentamer")
     def header(v):
         return f'name = "agentamer"\nversion = "{v}"'

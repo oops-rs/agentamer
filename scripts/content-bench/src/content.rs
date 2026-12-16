@@ -4,15 +4,21 @@ fn observe(page: &ContentPage, c: &Case, start: Option<usize>) -> Stats {
     let mut count = 0;
     for record in black_box(&page.records) {
         match record.event.kind {
-            Kind::ToolCall if c.tools && c.format == "agy" => assert!(record.blocks.is_empty()),
+            Kind::ToolCall if (c.tools || c.width == 0) && c.format == "agy" => {
+                assert!(record.blocks.is_empty())
+            }
             Kind::Message(Role::User) | Kind::ToolResult => {
-                let text = match (c.tools, record.event.kind, record.blocks.as_slice()) {
-                    (true, Kind::ToolResult, [Block::Output(s)]) => s,
-                    (false, Kind::Message(Role::User), [Block::Text(s)]) => s,
+                let (text, tool) = match (record.event.kind, record.blocks.as_slice()) {
+                    (Kind::ToolResult, [Block::Output(s)]) => (s, true),
+                    (Kind::Message(Role::User), [Block::Text(s)]) => (s, false),
                     _ => panic!("unexpected content"),
                 };
-                assert_eq!(text.len(), c.width);
+                if c.width != 0 {
+                    assert_eq!(text.len(), c.width);
+                    assert_eq!(tool, c.tools);
+                }
                 if let Some(i) = start {
+                    assert_eq!(tool, c.is_tool(i + count));
                     assert!(
                         *text == c.payload(i + count),
                         "wrong payload at {}",
