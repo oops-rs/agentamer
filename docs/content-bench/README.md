@@ -173,3 +173,73 @@ reader. With 1 MiB messages, normal build RSS through replay still reached
 387/390/53.5 MiB for Codex/Claude/agy. The preceding large JSONL latest
 and before phases already contribute to that high water. These are
 observed peaks, not guaranteed process memory bounds.
+
+## Post-review reader (ef0eed2)
+
+The measurements above capture earlier implementation stages. Use the
+following release measurements for the reviewed reader. For each named
+revision substitute a clean Git export as CANDIDATE. Use the same run.py
+driver as above. The pre-content run used 2485e77 (content mode), followed
+by ef0eed2 for verified-content, verified-enabled, verified-metadata,
+verified-tools (content --tools) and verified-alloc (content --allocations).
+The last diagnostic run may overlap other builds. Each file is a distinct
+run. Neither filesystem nor CPU caches were flushed. Report first open
+plus first useful page with no prior application state as latest. Index
+zero in each CSV is the first invocation. These are warm filesystem results.
+
+At 25,600 messages of 4 KiB each (100 MiB), p50 payload throughput in MiB/s:
+
+| Runtime | 0.2 metadata | New off | New enabled metadata | New content | Minimal owned text reference |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Codex | 894 | 869 | 868 | 791 | 1,831 |
+| Claude | 1,012 | 986 | 985 | 979 | 1,773 |
+| agy | 277 | 267 | 273 | 1,274 | 3,421 |
+
+The agy content reader traverses only steps. The metadata reader merges
+generations and still hashes all rows. Do not substitute one for the other.
+The minimal reference produces the same ordered visible strings for the
+fixture and omits general protocol and paging work. It is a lower-cost
+control, not a complete historical reader.
+
+| Operation (p50/p95) | Codex | Claude | agy |
+| --- | ---: | ---: | ---: |
+| Latest 64, µs | 354/382 | 297/339 | 359/531 |
+| Previous 64, µs | 343/377 | 276/288 | 388/405 |
+| Replay, ms | 126.49/129.82 | 102.17/103.73 | 78.52/81.24 |
+| Idle, µs | 38/45 | 38/46 | 206/239 |
+| One append, µs | 37/54 | 42/46 | 232/263 |
+| Detect reset, µs | 14/19 | 15/19 | 167/233 |
+| Tool replay, 100 × 1 MiB, ms | 182.64/185.90 | 167.74/169.23 | 155.71/158.82 |
+
+With 4 KiB messages, latest read counters held at 270,386/270,336/267,085
+bytes over 1, 16 and 100 MiB histories. JSONL counts consumed forward bytes,
+the cold header and fetched reverse chunks, excluding prefix/edge hashes
+and unused forward buffering. The idle agy reader validates two prior rows,
+8,218 bytes here. On 1 MiB messages those rechecks cost 6.13/6.28 ms idle
+and an append took 12.89/31.33 ms including its predecessor and validation.
+Reconciliation cost scales with row width.
+
+The review found a reverse agy cursor incorrectly retaining a nonadjacent
+row after four steps. A call with that cursor could return Reset on unchanged
+data. The post-review tests verify immediate forward continuation with up to
+12 steps and both directions. The benchmark also checks a fresh scan's
+tail cursor and exact returned strings for both pages.
+
+### Reverse memory ablation
+
+The earlier JSONL reader allocated the entire reverse window and reversed
+each chunk and the window. The new reader scans fixed chunks from the right
+and joins one spanning line at a time. The same change set added a structural
+expansion cap and fixed agy continuity. No payloads are dropped in the
+timed fixtures. At 100 one-MiB messages, per-process RSS high water through
+21 latest, 21 before and 21 replay samples fell from 390.0 to 42.8 MiB
+(Codex) and 397.0 to 42.7 MiB (Claude). Latest median for eight records
+went from 18.12 to 14.44 ms and 16.22 to 12.39 ms respectively. agy
+was 53.4 and 52.5 MiB. These are measurements, not worst-case RSS limits.
+
+At 100 MiB of 4 KiB messages the instrumented Rust heap peaks during replay
+were 1.31/1.31/1.28 MiB, with 538814/615602/210179 allocation calls including
+reallocations per scan. Holding total volume constant and increasing message
+size to 1 MiB raised those peaks to 18.05/18.05/19.02 MiB. The last case
+retains up to three agy edge rows while decoding the page. Caller-owned
+pages live until dropped.
