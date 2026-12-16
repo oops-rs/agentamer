@@ -25,3 +25,6 @@ mod scheme;
 
 #[cfg(any(feature = "codex", feature = "claude", feature = "agy"))]
 pub mod harness;
+
+#[cfg(feature = "acp")]
+pub mod acp;

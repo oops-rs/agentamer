@@ -14,13 +14,15 @@ categories = ["command-line-interface", "development-tools", "os"]
 [features]
 default = ["runtime"]
 process = ["dep:serde", "dep:libc"]
-pty = ["process", "dep:anyhow", "dep:tokio", "dep:pty-process", "dep:rustix"]
+pty = ["tokio/net", "rustix?/termios", "rustix?/time", "process", "dep:anyhow", "dep:tokio", "dep:pty-process", "dep:rustix"]
 terminal = ["pty", "dep:vt100", "dep:unicode-width", "dep:tracing"]
 codex = ["pty", "dep:serde_json", "dep:sha2", "dep:thiserror", "dep:toml", "dep:tracing"]
 claude = ["pty", "dep:serde_json", "dep:sha2"]
 agy = ["pty", "dep:serde_json"]
 runtime = ["process", "pty", "terminal", "codex", "claude", "agy"]
 test-support = ["runtime"]
+acp = ["dep:anyhow", "dep:serde", "dep:serde_json", "dep:tokio", "tokio/fs", "dep:rustix"]
+acp-test-support = ["acp", "tokio/io-std"]
 
 [dependencies]
 anyhow = { version = "1", optional = true }
@@ -28,7 +30,7 @@ sha2 = { version = "0.10", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 thiserror = { version = "2", optional = true }
-tokio = { version = "1", default-features = false, features = ["rt", "macros", "process", "net", "sync", "time", "io-util"], optional = true }
+tokio = { version = "1", default-features = false, features = ["rt", "macros", "process", "sync", "time", "io-util"], optional = true }
 toml = { version = "0.8", optional = true }
 tracing = { version = "0.1", optional = true }
 unicode-width = { version = "0.2", optional = true }
@@ -37,7 +39,7 @@ vt100 = { version = "0.18.1", optional = true }
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
 pty-process = { version = "0.5.4", features = ["async"], optional = true }
-rustix = { version = "1.1.6", features = ["fs", "process", "termios", "time"], optional = true }
+rustix = { version = "1.1.6", features = ["fs", "process"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -84,3 +86,7 @@ required-features = ["pty"]
 [[example]]
 name = "harness_config"
 required-features = ["claude", "agy", "codex"]
+
+[[example]]
+name = "acp_session"
+required-features = ["acp-test-support"]
