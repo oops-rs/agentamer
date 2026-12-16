@@ -136,14 +136,6 @@ impl ContentReader<'_> {
 }
 
 #[cfg(any(feature = "transcript-codex", feature = "transcript-claude"))]
-#[derive(Clone, Default, Serialize, Deserialize)]
-struct JsonState;
+mod lines;
 #[cfg(any(feature = "transcript-codex", feature = "transcript-claude"))]
-fn json_page(
-    _source: &Source,
-    _cursor: &ContentCursor,
-    _limits: Limits,
-    _reverse: bool,
-) -> Result<ContentPage, Error> {
-    Err(Error::Unsupported)
-}
+use lines::{JsonState, json_page};

@@ -10,7 +10,7 @@ pub(super) struct State {
     anchor: [u8; 32],
 }
 
-fn anchor(file: &mut fs::File, end: u64) -> Result<[u8; 32], Error> {
+pub(super) fn anchor(file: &mut fs::File, end: u64) -> Result<[u8; 32], Error> {
     let mut hash = Sha256::new();
     let mut buf = [0; 512];
     for start in [0, end.saturating_sub(512)] {
@@ -22,18 +22,23 @@ fn anchor(file: &mut fs::File, end: u64) -> Result<[u8; 32], Error> {
     Ok(hash.finalize().into())
 }
 
-pub(super) fn poll(source: &Source, limits: Limits, batch: &mut Batch) -> Result<(), Error> {
+pub(super) fn open(source: &Source) -> Result<(fs::File, fs::Metadata), Error> {
     let mut options = fs::OpenOptions::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let mut file = options
+    let file = options
         .read(true)
         .open(&source.path)
         .map_err(|_| Error::Io)?;
     let meta = file.metadata().map_err(|_| Error::Io)?;
+    Ok((file, meta))
+}
+
+pub(super) fn poll(source: &Source, limits: Limits, batch: &mut Batch) -> Result<(), Error> {
+    let (mut file, meta) = open(source)?;
     let cursor = &mut batch.next;
     if Some(source.binding(&meta)?) != cursor.binding {
         return Err(Error::Reset);
