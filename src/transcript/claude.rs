@@ -202,7 +202,28 @@ pub(super) fn project(
     out: &mut Vec<ContentRecord>,
 ) -> Result<(), Diagnostic> {
     let record = decode(line, &mut base)?;
-    projection::emit(&record, base, out)
+    let begin = out.len();
+    projection::emit(&record, base, out)?;
+    for projected in &mut out[begin..] {
+        if record["type"] == "attachment" {
+            projected.origin = ContentOrigin::ClaudeAttachment;
+        }
+        if matches!(projected.event.kind, Kind::Diagnostic(_)) {
+            projected
+                .blocks
+                .retain(|block| matches!(block, Block::Unsupported));
+            continue;
+        }
+        projected.message_id = label(&record["message"]["id"]);
+        projected.request_ref = label(&record["requestRef"]);
+    }
+    if let Some(cwd) = record["cwd"].as_str()
+        && let Some(first) = out.get_mut(begin)
+        && !matches!(first.event.kind, Kind::Diagnostic(_))
+    {
+        first.blocks.push(Block::WorkingDirectory(cwd.into()));
+    }
+    Ok(())
 }
 
 pub(super) fn parse(

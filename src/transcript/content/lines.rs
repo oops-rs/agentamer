@@ -42,7 +42,11 @@ impl Identity {
         let base = Event {
             runtime: source.runtime,
             position,
-            session_id: (position != 0).then(|| self.session.clone()).flatten(),
+            session_id: if position != 0 && source.runtime == Runtime::Codex {
+                self.session.clone()
+            } else {
+                None
+            },
             sidechain: self.child,
             ..Event::default()
         };
@@ -63,6 +67,7 @@ impl Identity {
             out.push(ContentRecord::new(
                 Event {
                     kind: Kind::Diagnostic(reason),
+                    session_id: None,
                     bytes: Some(size),
                     ..base
                 },

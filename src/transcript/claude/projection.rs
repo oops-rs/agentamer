@@ -9,6 +9,11 @@ fn attachment(v: &Value) -> Block {
     ["filePath", "path", "url", "file_id", "uuid"]
         .iter()
         .find_map(|key| string(&source[*key]).or_else(|| string(&v[*key])))
+        .filter(|s| {
+            !s.trim_start()
+                .get(..5)
+                .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
+        })
         .map(|reference| Block::Attachment {
             reference,
             media_type: string(&source["media_type"]).or_else(|| string(&v["media_type"])),
@@ -103,6 +108,7 @@ pub(super) fn emit(
     }
     let content = match r["type"].as_str() {
         Some("assistant" | "user") => &m["content"],
+        Some("system") if r["content"].is_null() && r["message"].is_string() => &r["message"],
         Some("system") => &r["content"],
         Some("summary") => {
             base.kind = Kind::Message(Role::Summary);

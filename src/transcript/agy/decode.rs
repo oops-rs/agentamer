@@ -279,6 +279,14 @@ pub(super) fn step(
 #[cfg(feature = "transcript-content")]
 fn attachment(out: &mut Vec<Block>, reference: Option<&str>, mime: Option<&str>) {
     if let Some(reference) = reference.filter(|s| !s.is_empty()) {
+        if reference
+            .trim_start()
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
+        {
+            out.push(Block::Unsupported);
+            return;
+        }
         out.push(Block::Attachment {
             reference: reference.into(),
             media_type: mime.map(str::to_owned),

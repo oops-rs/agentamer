@@ -10,6 +10,11 @@ pub enum Block {
     Command(String),
     Output(String),
     Stderr(String),
+    WorkingDirectory(String),
+    Move {
+        from: String,
+        to: String,
+    },
     Diff {
         path: Option<String>,
         before: Option<String>,
@@ -26,16 +31,37 @@ pub enum Block {
     Unsupported,
 }
 
+/// Distinguish alternate representations before applying application folding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ContentOrigin {
+    Native,
+    CodexNotification,
+    ClaudeAttachment,
+}
+
+/// One projected event. The pair of position and index is local to this
+/// content view and source incarnation. Never use this stream to bill usage.
 #[derive(PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ContentRecord {
     pub event: Event,
+    pub origin: ContentOrigin,
+    /// Additional Claude identities when distinct from the envelope UUID.
+    pub message_id: Option<String>,
+    pub request_ref: Option<String>,
     pub blocks: Vec<Block>,
 }
 
 impl ContentRecord {
     pub(super) fn new(event: Event, blocks: Vec<Block>) -> Self {
-        Self { event, blocks }
+        Self {
+            event,
+            blocks,
+            origin: ContentOrigin::Native,
+            message_id: None,
+            request_ref: None,
+        }
     }
 }
 

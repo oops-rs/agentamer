@@ -123,7 +123,22 @@ pub(super) fn project(
         {
             blocks.push(Block::Stop(stop.into()));
         }
-        out.push(ContentRecord::new(event, blocks));
+        if matches!(
+            event.kind,
+            Kind::SessionStarted
+                | Kind::SessionResumed
+                | Kind::Metadata
+                | Kind::ToolCall
+                | Kind::ToolResult
+        ) && let Some(cwd) = raw["cwd"].as_str()
+        {
+            blocks.push(Block::WorkingDirectory(cwd.into()));
+        }
+        let mut record = ContentRecord::new(event, blocks);
+        if kind == "event_msg" {
+            record.origin = ContentOrigin::CodexNotification;
+        }
+        out.push(record);
     }
     Ok(())
 }
@@ -131,7 +146,11 @@ pub(super) fn project(
 fn attachment(value: &Value, blocks: &mut Vec<Block>) {
     blocks.push(
         match value.as_str().filter(|s| {
-            !s.is_empty() && !s.get(..5).is_some_and(|v| v.eq_ignore_ascii_case("data:"))
+            !s.is_empty()
+                && !s
+                    .trim_start()
+                    .get(..5)
+                    .is_some_and(|v| v.eq_ignore_ascii_case("data:"))
         }) {
             Some(s) => Block::Attachment {
                 reference: s.into(),
@@ -229,6 +248,12 @@ fn tool(raw: &Value, event: &mut Event, blocks: &mut Vec<Block>) {
                 },
                 patch: change["unified_diff"].as_str().map(str::to_owned),
             });
+            if let Some(to) = change["move_path"].as_str() {
+                blocks.push(Block::Move {
+                    from: path.clone(),
+                    to: to.into(),
+                });
+            }
         }
     }
     let output = raw.get("output").unwrap_or(&raw["aggregated_output"]);
