@@ -61,6 +61,7 @@ jobs:
       - run: cargo run --locked --example harness_config
       - run: cargo test --locked --no-default-features --features acp
       - run: cargo run --locked --no-default-features --features acp-test-support --example acp_session
+      - run: bash scripts/check-features.sh
       - run: cargo package --locked
       - run: cargo fetch --locked
       - run: ./scripts/test-package-consumer.sh
