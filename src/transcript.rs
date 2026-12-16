@@ -357,15 +357,7 @@ impl Transcript {
 
     /// Poll once on a blocking thread. Persist next only with the corresponding observations.
     pub fn poll(&self, cursor: &Cursor, limits: Limits) -> Result<Batch, Error> {
-        if limits.records == 0
-            || limits.records > 65536
-            || limits.record_bytes == 0
-            || limits.bytes == 0
-            || limits.bytes > 64 << 20
-            || limits.record_bytes > 32 << 20
-        {
-            return Err(Error::InvalidLimits);
-        }
+        validate(limits)?;
         let source = &self.source;
         let binding = source.check()?;
         match (cursor.version, cursor.binding) {
@@ -423,4 +415,22 @@ impl Transcript {
             }
         }
     }
+}
+
+#[cfg(feature = "transcript-content")]
+mod content;
+#[cfg(feature = "transcript-content")]
+pub use content::*;
+
+fn validate(limits: Limits) -> Result<(), Error> {
+    if limits.records == 0
+        || limits.records > 65536
+        || limits.record_bytes == 0
+        || limits.bytes == 0
+        || limits.bytes > 64 << 20
+        || limits.record_bytes > 32 << 20
+    {
+        return Err(Error::InvalidLimits);
+    }
+    Ok(())
 }
