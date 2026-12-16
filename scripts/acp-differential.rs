@@ -88,9 +88,12 @@ fn persisted_values_and_policy_differences() {
             mode != old::PermissionMode::ReadOnly
         );
         assert_eq!(
-            new::Policy::new(current).may_run(),
-            current == new::PermissionMode::AllowAll
+            old::Policy::new(mode).may_write(),
+            mode != old::PermissionMode::ReadOnly
         );
+        let mut config = new::Config::new(std::env::current_dir().unwrap());
+        config.policy = new::Policy::new(current);
+        assert!(!config.terminal && !config.read_files && !config.write_files);
     }
     let fixture = json!({"toolCallId":"x","title":"fixture","kind":"execute","status":"in_progress",
         "content":[{"type":"content","content":{"type":"text","text":"example"}}],

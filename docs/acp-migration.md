@@ -5,6 +5,9 @@ Source audit of Senate `3f4867694738c580a0ffab9561d5f4d644155e98`
 remain independent. Agentamer provides transport, session mechanics and
 optional local services. Senate retains authority and application state.
 
+See [migration decisions by capability](senate-migration.md) for the
+cross-runtime sequence and blockers.
+
 ## Public surface and wire compatibility
 
 Add the `acp` feature to the Agentamer dependency in senate-machine and
@@ -19,7 +22,7 @@ the feature before switching. The original published 0.1.1 lacks it.
 | `Config`, `client::SETUP_TIMEOUT` | Construct with `Config::new(canonical_cwd)`. Set client name/version, setup timeout, MCP list, environment and service grants explicitly. Replace optional resume ID with `SessionStart`. |
 | `PROTOCOL_VERSION`, `SessionInfo`, `Modes`, `Mode`, `ConfigOption`, `AvailableCommand`, `PlanEntry` | ACP v1, preserving mode IDs and config option values. Ready adds capabilities and fallback cause. Use default fields for synthetic SessionInfo literals. Avoid forwarding capabilities into logs or IPC. |
 | `ToolKind`, `ToolStatus`, `ToolCall`, `ToolContent` | Preserve snake-case kind/status and existing serialized call fields including `raw_output`, externally tagged `Text`, `Diff` and `Terminal`. Blank call IDs are invalid. |
-| `PermissionMode`, `Policy`, `Verdict` | Same mode names and CLI aliases. Replace policy struct literals and private trust logic with `Policy::new(mode)` and an optional host decider. Semantics differ below. |
+| `PermissionMode`, `Policy`, `Verdict` | Same mode names and CLI aliases. Replace policy struct literals and private trust logic with `Policy::new(mode)` and an optional permission decider. Replace may_write and may_run with separate capability and authorization decisions. Semantics differ below. |
 | `PermissionOptionKind`, `PermissionOption`, `PermissionRequest`, `PermissionOutcome`, `Resolver` | Keep option IDs opaque. Preserve ACP selected outcome with `optionId`, cancellation and resolver tags. Validate request shape and answer against offered options. |
 | `AcpEvent`, `PromptOrigin`, `StopReason`, `NoticeLevel` | Map Person directly. Translate Senate to Host internally and back to `"senate"` at any legacy serialization boundary. This label is local. It is absent from ACP prompt content. Use metadata for diagnostics. |
 | `content_text`, `parse_update`, `parse_config_options` | Protocol helpers remain available. Prefer the live client for validated session and turn routing. |
@@ -67,15 +70,18 @@ Paths below are relative to `crates/senate-machine/src` unless specified.
   independent server provenance before any opt-in exception. Without that
   evidence ask or deny. A callback replaces the built-in table, so explicitly
   delegate unmatched requests to a separate base policy.
-* **Host access.** Reference Ask and AutoEdits permit direct terminal and write
-  callbacks. Agentamer disables callbacks by default. Reads require an
-  explicit grant. Writes and terminal creation also require AllowAll.
-  Never upgrade a seat merely to restore callbacks. Keep the old adapter
-  until service requirements and trust have been reviewed. Pass executable
-  and args separately. Implicit shell lines and workspace escapes no longer
-  work. Automatic decisions use once-only options and unknown kinds never
-  receive automatic AllowAll grants. See [permissions](acp-permissions.md)
-  and [host services](acp-services.md).
+* **Host access.** The reference couples writes and command execution
+  to every mode except ReadOnly. Agentamer keeps agent permission responses
+  independent of host grants. Request the specific services and install an
+  async authorizer through `Config::authorize_host`. Use the request’s connection, operation, turn and workspace to scope the decision. No callback means no access. Keep interactive seats in
+  Ask and grant reads only under the verified root. Forward exact write
+  targets and proposed changes to the host approval UI. Return a decision
+  to the original pending operation and discard stale UI answers. Do the
+  same for command, argv, cwd and environment if terminal creation is needed.
+  A managed ReadOnly seat should also leave writes and terminals disabled.
+  Do not use a permission label to infer a service decision. Windows writes
+  remain unavailable. See [permissions](acp-permissions.md) and
+  [host services](acp-services.md).
 * **Delivery.** Preserve `delivery/acp.rs`, daemon delivery and claim recovery.
   Check socket session, expiry, live caller and idle registration before
   submitting. Preserve Accepted, Busy, WrongSession, Answered and NotWaiting
@@ -102,11 +108,20 @@ pinned commit and Cargo dependencies available offline. The script uses
 a temporary Git archive and separate consumer without altering Senate's
 checkout or Agentamer's dependencies. It runs the unmodified reference suite
 before adapting the temporary fake to request `echo` with explicit arguments
-for both clients. Only the positive callback case and negotiation probe use
-AllowAll with explicit grants. This choice applies to the synthetic peer
-only. With the original AutoEdits callback expectation the candidate refused
-the write. Under Ask it also advertised writes as disabled. Both differences
-follow from the narrower service policy.
+for both clients. The original AutoEdits test keeps its mode and all
+assertions. The negotiation probe uses Ask. A test authorizer accepts the
+synthetic notes file and explicit echo command. No unrestricted permission
+mode is necessary for either check.
+
+| Difference | Classification | Action |
+| --- | --- | --- |
+| Wire methods, mode and tool kind strings, rendered fixtures | Compatible | Keep reference field assertions |
+| Host callbacks disabled by default, workspace checks, no implicit shell | Intentional safety improvement | Supply exact grants and argv. Do not loosen policy for compatibility |
+| No automatic persistent grant, title trust or ambiguous load fallback | Intentional safety improvement | Bind grants to live IDs and provenance. Retain earlier state on failed restoration |
+| Prompt origin label, bounded queues and new metadata variants | Requires consumer adaptation | Translate at IPC boundaries, drain events, handle refusal and terminal errors |
+| Direct use of internal RPC or filesystem types | Requires consumer adaptation | Use the public client. No such external caller found in this reference |
+| Windows write parity | Requires additional Agentamer work | Keep writes unavailable until platform confinement is demonstrated |
+| Application-specific fake behavior and ACP hibernation | Deferred capability | Keep policy and acceptance in the embedding application |
 
 On macOS arm64 with Rust 1.100.1, 20/20 unmodified reference tests passed,
 then 11/11 consumer tests passed against each implementation. Nine exercise

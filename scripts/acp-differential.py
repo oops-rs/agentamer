@@ -49,11 +49,9 @@ tempfile = "3"
     current = tests.replace("use crate::*;", "use agentamer::acp::*;")
     current = current.replace("mpsc::UnboundedReceiver", "mpsc::Receiver")
     current = current.replace("PromptOrigin::Senate", "PromptOrigin::Host")
-    # Writing and executing require both opt-in flags and AllowAll. Only
-    # exercise that combination with the synthetic peer in a temporary cwd.
-    anchor = "async fn the_client_serves_files_and_terminals() {"
-    before, after = current.split(anchor)
-    current = before + anchor + after.replace("PermissionMode::AutoEdits", "PermissionMode::AllowAll", 1)
+    # Retain the original AutoEdits policy and all reference assertions.
+    # The peer may only operate on its fixture file or execute echo with
+    # the single synthetic argument in this disposable workspace.
     begin = current.index("        Config {")
     end = current.index("        None,", begin)
     current = current[:begin] + """
@@ -63,6 +61,18 @@ tempfile = "3"
             config.read_files = true;
             config.write_files = true;
             config.terminal = true;
+            config.authorize_host(|request| async move {
+                let allowed = match request.action {
+                    HostAction::Read { path, .. } => path == request.workspace.join("notes.txt"),
+                    HostAction::Write { path, content, .. } =>
+                        path == request.workspace.join("notes.txt") && content == "written by fake-acp\\n",
+                    HostAction::Terminal { command, args, env, cwd, .. } =>
+                        matches!(command.as_str(), "/usr/bin/echo" | "/bin/echo")
+                        && args == ["from-terminal"] && env.is_empty() && cwd == request.workspace,
+                    _ => false,
+                };
+                if allowed { HostDecision::Allow } else { HostDecision::Deny }
+            });
             if let Some(id) = resume {
                 config.session = SessionStart::PreferResume {session_id: id.into()};
             }
@@ -75,7 +85,7 @@ tempfile = "3"
         config = config.split("        None,", 1)[0].rstrip().removesuffix(",")
         source += f"""
 fn wire_config(cwd: std::path::PathBuf, resume: Option<&str>) -> Config {{
-    let mode = PermissionMode::AllowAll;
+    let mode = PermissionMode::Ask;
     {config}
 }}
 """

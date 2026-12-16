@@ -76,6 +76,29 @@ fn synthetic() {
         );
         check(t.usage.unwrap(), expected);
     }
+    // Negative controls from the shapes in tests/suite/stats.rs.
+    let mut totals = count(150, 35, 50, 15);
+    totals["payload"]["info"]
+        .as_object_mut()
+        .unwrap()
+        .remove("last_token_usage");
+    let mut partial = assistant("d", 9, false);
+    partial["message"]["usage"]["input_tokens"] = json!(12); // Match suite/stats.rs.
+    partial["message"]["usage"]
+        .as_object_mut()
+        .unwrap()
+        .remove("cache_creation_input_tokens");
+    for (name, record, runtime, expected) in [
+        ("totals.jsonl", totals, Runtime::Codex, (150, 35)),
+        ("partial.jsonl", partial, Runtime::Claude, (20, 9)),
+    ] {
+        let path = dir.join(name);
+        jsonl(&path, vec![record]);
+        let mut t = Transcript::open(path, runtime).unwrap();
+        t.usage = Some(vec![]);
+        t.page(TimelineDirection::Tail, None, 100).unwrap();
+        check(t.usage.unwrap(), expected);
+    }
     use fixture::{field, number};
     let path = dir.join(format!("{}.db", fixture::ID));
     let db = fixture::create(&path);

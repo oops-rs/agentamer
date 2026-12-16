@@ -6,6 +6,29 @@ The reference is Senate `3f4867694738c580a0ffab9561d5f4d644155e98`, under
 defaults disabled and rusqlite 0.39 bundled. Enable transcript features
 explicitly and keep one SQLite native library. Leave ACP records in Senate.
 
+## Release candidate migration decisions
+
+Readiness applies to the proposed adapter, not permission to change a live
+seat. The baseline is synthetic and contains no production history.
+
+| Capability | Ready | Classification | Required adaptation or blocker |
+| --- | --- | --- | --- |
+| Native hosting | Yes, existing features | Compatible | Keep launch flags, private profiles, trust settings and process ownership unchanged |
+| Managed ACP | Adapter trial | Requires consumer adaptation | Keep registration, isolation, retry and lifecycle guards. Use no host capabilities and explicit ReadOnly |
+| Interactive ACP | Adapter trial | Requires consumer adaptation | Drain events and bind each separate host decision to the live request. Recheck TUI prompts, callback paths and argv handling |
+| Hosted ACP | Adapter trial | Requires consumer adaptation | Preserve remote identity and approval routing. Verify authorization, disconnect and replay through the real host before cutover |
+| Context observability | Yes, shadow reads | Compatible | Authorize each source, retain coverage flags, avoid charging occupancy as usage |
+| Usage statistics | Shadow comparison only | Requires consumer adaptation | Resolve missing cache and total-only semantics below, point IDs and source-local timestamp rules before replacing any counter |
+| Compaction monitoring | Evidence only | Intentional safety improvement | Separate summaries and UI notices from semantic boundaries. Keep agy checkpoints distinct from host handovers |
+| Timeline content | No | Deferred capability | Missing text, tool detail, diffs, ranking and backward pages. Retain existing content readers |
+| Delivery confirmation | No | Deferred capability | Coarse roles and fingerprints do not establish envelope, sender, queue or receipt evidence |
+| Session recovery | No general cutover | Requires additional Agentamer work | Rich error, interruption and retry evidence is incomplete. Keep recovery arbitration in Senate |
+| ACP hibernation | No | Deferred capability | Exact native restore is necessary. Verify each backend and retained MCP identity before Senate changes policy |
+
+See the [ACP adapter guide](acp-migration.md) for permission, serialization
+and process ownership changes. A candidate can be suitable for metadata
+observation while a content-dependent consumer still needs its own reader.
+
 ## Ownership matrix
 
 | Reference | Agentamer evidence to consume | Senate adapter and retained responsibility |
@@ -15,13 +38,13 @@ explicitly and keep one SQLite native library. Leave ACP records in Senate.
 | `timeline/claude.rs` | Main versus sidechain, assistant blocks, tool use/results, cache components, compaction evidence | Preserve handling of injected records, queued prompts and hook attachments, tool result formatting and title eligibility |
 | `timeline/agy.rs` | Selected conversation DB, read-only polling, trajectory checks, native row identity and revision evidence | Keep path authorization, availability reasons, backward paging, cleared-step behavior, 65,536 slots per step, in-place watch updates and search reset protocol |
 | `timeline/agy/proto.rs` | Bounded metadata, generation, checkpoint and tool decoding | Keep rich tool detail mapping and existing authorized UI behavior for any unsupported fields. Never derive a handover note from step 23 |
-| `timeline/parse.rs` and `titles.rs` | Opt-in native content where available, call IDs and status | Parse delivery envelopes, strip transport, classify senders, map todos and UI detail, derive titles and labels. Tool results alone say nothing about acceptance |
+| `timeline/parse.rs` and `titles.rs` | Metadata only, call IDs and status | Parse delivery envelopes, strip transport, classify senders, map todos and UI detail, derive titles and labels. Tool results alone say nothing about acceptance |
 | `timeline/search.rs` | Cursor and explicit discontinuities | Keep text indexing, ranking, history retention and deletion, local access control, IPC progress and invalidation. Store a new cursor version alongside reducer state |
 | `stats/scan.rs` | Timestamped request, cache and cumulative observations | Keep transactional points, committee/repository dimensions and item-based turn heuristic. Distinguish missing time from midnight, native request counts from activity turns |
 | `stats.rs`, `stats/day.rs`, `stats/log.rs` | Native activity only | Preserve local timezone days, 300-second activity gap, cache triggers, committee epochs, thread status, streaks and report schema |
 | `checkpoint.rs` | None | Git evidence, worktree notes and submitted handovers |
 | `daemon/claude_recovery.rs`, `host/evidence.rs` | Native errors where supported and existing terminal reports | Keep the dedicated reader until exact error type, clean end-turn veto, timestamp and retry identity agree. Retain screen arbitration, draft guards, PTY lock, backoff, breaker and notification |
-| `daemon/delivery_check.rs` and `delivery_check/recovery.rs` | Only authorized native records with source position and sufficiently precise origin | Preserve server reconciliation, claims, committee/sequence/time matching, catch-up, thread replies, pre-wake recheck, redelivery cap, quiet checks and escalation |
+| `daemon/delivery_check.rs` and `delivery_check/recovery.rs` | Physical positions and coarse origin only | Preserve server reconciliation, claims, committee/sequence/time matching, catch-up, thread replies, pre-wake recheck, redelivery cap, quiet checks and escalation |
 
 ## Differences to resolve before cutover
 
@@ -73,7 +96,7 @@ explicitly and keep one SQLite native library. Leave ACP records in Senate.
 ## Reproducible comparison
 
 Run `scripts/differential.sh /path/to/senate` from this repository with
-Python 3, Git, Bash and both projects' locked dependencies cached. This is
+Unix, Python 3, Git, Bash and both projects' locked dependencies cached. This is
 an offline developer check outside the normal test graph. It extracts the
 pinned revision to a temporary directory, injects a test into that copy to
 access private readers, and compiles a separate transcript-only consumer.
@@ -92,10 +115,27 @@ lacks one. Keep fallback timestamps separate from reported generation times.
 | Claude assistant update, sidechain, boundary + summary | 20 / 9 | 20 / 9 | 1 | 2 / 1 |
 | agy Gemini generation, linked step, checkpoint | 56 / 8 | 56 / 8 | 1 | 1 / 1 |
 
+Each candidate fixture is also consumed one source row at a time with a
+serialized cursor round trip per batch. It must reach the same aggregate
+as a full scan and emit nothing on an idle poll. The Claude fixture must
+retain creation/read components 2/8, the agy fixture 2/4.
+
+Two additional controls preserve differences rather than filling missing
+fields. A Codex total-only snapshot contributes 150/35 in the reference.
+The candidate retains reported totals but counts zero observed requests.
+For 12 uncached and 8 cached Claude tokens with no creation field,
+the reference records 20/9.
+The candidate keeps 8 cached and 9 output tokens with unknown effective
+input. Both cases require consumer adaptation for historical statistics.
+
 The two JSONL notice differences are intentional. Each pair describes one
 semantic boundary. The Senate timeline counts presentation records and
 supports a different use case. All three totals matched. The reference
 `timeline::tests::` filter also passed 18 tests in the extracted workspace.
+The unmodified `senate --test suite stats::` case passed as well. It exercises
+aggregate responses, a late transcript append and day boundaries using a
+temporary bridge and synthetic local peers. Its agy record omits cache
+creation, so it expects 54/8 instead of the 56/8 in the table above.
 
 A warm 12,363,423-byte Codex JSONL file with 10,000 token snapshots and
 1,000 ASCII padding bytes per snapshot produced the following elapsed
@@ -105,14 +145,13 @@ the timed regions. Three successive full scans, in milliseconds, gave
 
 | Reader | Run 1 | Run 2 | Run 3 |
 | --- | ---: | ---: | ---: |
-| Senate timeline with usage capture | 161.405 | 160.042 | 194.025 |
-| Agentamer metadata batches | 179.839 | 179.400 | 190.080 |
+| Senate timeline with usage capture | 160.480 | 159.566 | 157.389 |
+| Agentamer metadata batches | 183.785 | 207.079 | 184.566 |
 
 The reference retains all 10,000 usage records. Agentamer counts usage
 events and discards batches. Neither timed path persists points. They
 use different dependency locks and perform different validation work.
 These samples are a compatibility baseline under concurrent development
 load, insufficient to establish a speed advantage or predict release
-throughput. A separate release build of the large reference workspace
-was cancelled during compilation. Use the Agentamer benchmarks for
+throughput. Use the Agentamer benchmarks for
 optimized reader measurements.
