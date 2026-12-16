@@ -42,7 +42,7 @@ impl Identity {
         let base = Event {
             runtime: source.runtime,
             position,
-            session_id: self.session.clone(),
+            session_id: (position != 0).then(|| self.session.clone()).flatten(),
             sidechain: self.child,
             ..Event::default()
         };
@@ -248,13 +248,13 @@ pub(super) fn json_page(
     };
     let locating = matches!(cut, Cut::Tail(_));
     let backwards = reverse || locating;
-    let input = window(&mut file, edge, len, backwards, limits)?;
-    page.bytes_read += input.data.len() as u64;
-    let start = input.start;
-    let data = &input.data[..];
     let mut prior = None;
     let mut following = None;
     if backwards {
+        let input = window(&mut file, edge, len, backwards, limits)?;
+        page.bytes_read += input.data.len() as u64;
+        let start = input.start;
+        let data = &input.data[..];
         let (mut end, mut complete) = match cut {
             Cut::Boundary => (edge, false),
             Cut::Reverse(e) if e > edge && e <= len => (e, true),
@@ -327,55 +327,39 @@ pub(super) fn json_page(
             }
         }
     } else {
-        let mut pos = match cut {
-            Cut::Boundary => edge,
-            Cut::Forward(s) if s < edge => s,
+        let skipping = match cut {
+            Cut::Boundary => None,
+            Cut::Forward(s) if s < edge => Some(s),
             _ => return Err(Error::InvalidCursor),
         };
-        if pos > 0 {
-            prior = Some((pos, Cut::Boundary))
+        let first = skipping.unwrap_or(edge);
+        if first > 0 {
+            prior = Some((first, Cut::Boundary));
         }
-        let mut consumed = 0;
-        let mut count = 0;
-        for line in data.split_inclusive(|b| *b == b'\n') {
-            consumed += line.len();
-            let stop = start + consumed as u64;
-            if !line.ends_with(b"\n") {
-                if stop - pos > limits.record_bytes as u64 {
-                    following = Some((stop, Cut::Forward(pos)));
-                } else if pos == edge && stop < len {
-                    return Err(Error::InvalidLimits);
-                }
-                page.pending = stop == len;
-                break;
-            }
-            let size = stop - pos - 1;
-            let line = (pos >= edge && size <= limits.record_bytes as u64)
-                .then(|| &line[..line.len() - 1]);
-            identity.project(source, pos, line, size, &mut page.records)?;
-            pos = stop;
-            count += 1;
-            if count == limits.records || page.records.len() >= 65536 {
-                break;
-            }
-        }
-        if following.is_none() {
-            following = Some(if pos < edge {
-                page.pending = true;
-                (edge, cut)
-            } else {
-                (pos, Cut::Boundary)
-            });
-        }
+        let progress = jsonl::scan(
+            &mut file,
+            &meta,
+            edge,
+            skipping,
+            limits,
+            |pos, size, payload| {
+                identity.project(source, pos, payload, size, &mut page.records)?;
+                Ok(page.records.len() < 65536)
+            },
+        )?;
+        page.more = progress.more;
+        page.pending = progress.pending;
+        page.bytes_read += progress.bytes_read;
+        following = Some((
+            progress.offset,
+            progress.skipping.map_or(Cut::Boundary, Cut::Forward),
+        ));
     }
     let (offset, next_cut) = following.ok_or(Error::InvalidCursor)?;
-    page.more = if reverse {
-        false
-    } else if locating {
-        true
-    } else {
-        offset < len && !page.pending
-    };
+    if backwards {
+        page.more =
+            !reverse || (matches!(next_cut, Cut::Boundary) && !page.pending && offset < len);
+    }
     page.next = identity.edge(&mut file, &meta, offset, next_cut)?;
     if let Some((offset, mark)) = prior {
         page.earlier = Some(identity.edge(&mut file, &meta, offset, mark)?);

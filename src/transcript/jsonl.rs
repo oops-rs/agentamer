@@ -37,6 +37,91 @@ pub(super) fn open(source: &Source) -> Result<(fs::File, fs::Metadata), Error> {
     Ok((file, meta))
 }
 
+pub(super) struct Progress {
+    pub offset: u64,
+    pub skipping: Option<u64>,
+    pub bytes_read: u64,
+    pub pending: bool,
+    pub more: bool,
+}
+
+// Only newline-terminated records are passed to emit. None denotes an
+// oversized record, drained without storing its contents across calls.
+pub(super) fn scan(
+    file: &mut fs::File,
+    meta: &fs::Metadata,
+    offset: u64,
+    skipping: Option<u64>,
+    limits: Limits,
+    mut emit: impl FnMut(u64, u64, Option<&[u8]>) -> Result<bool, Error>,
+) -> Result<Progress, Error> {
+    let mut progress = Progress {
+        offset,
+        skipping,
+        bytes_read: 0,
+        pending: false,
+        more: false,
+    };
+    file.seek(SeekFrom::Start(offset)).map_err(|_| Error::Io)?;
+    let available = meta.len() - offset;
+    let budget = available.min(limits.bytes as u64);
+    let mut reader = BufReader::with_capacity(32768, file.take(budget));
+    let mut line = Vec::new();
+    let mut pending = false;
+    for _ in 0..limits.records {
+        if progress.bytes_read >= budget {
+            break;
+        }
+        line.clear();
+        let start = progress.offset;
+        let complete = loop {
+            let buf = reader.fill_buf().map_err(|_| Error::Io)?;
+            if buf.is_empty() {
+                break false;
+            }
+            let newline = buf.iter().position(|&b| b == b'\n');
+            let len = newline.unwrap_or(buf.len());
+            if progress.skipping.is_none() {
+                if line.len() + len > limits.record_bytes {
+                    progress.skipping = Some(start)
+                } else {
+                    line.extend_from_slice(&buf[..len]);
+                }
+            }
+            let consumed = len + usize::from(newline.is_some());
+            reader.consume(consumed);
+            progress.bytes_read += consumed as u64;
+            if newline.is_some() {
+                break true;
+            }
+        };
+        if !complete {
+            if progress.skipping.is_some() {
+                progress.offset = offset + progress.bytes_read;
+            } else if budget == available {
+                pending = true;
+            } else if start == offset {
+                return Err(Error::InvalidLimits);
+            }
+            break;
+        }
+        progress.offset = offset + progress.bytes_read;
+
+        let position = progress.skipping.unwrap_or(start);
+        let payload = progress
+            .skipping
+            .take()
+            .is_none()
+            .then_some(line.as_slice());
+        if !emit(position, progress.offset - position - 1, payload)? {
+            break;
+        }
+    }
+    progress.pending = pending || progress.skipping.is_some();
+    progress.more = !pending && progress.offset < meta.len();
+    Ok(progress)
+}
+
 pub(super) fn poll(source: &Source, limits: Limits, batch: &mut Batch) -> Result<(), Error> {
     let (mut file, meta) = open(source)?;
     let cursor = &mut batch.next;
@@ -63,99 +148,64 @@ pub(super) fn poll(source: &Source, limits: Limits, batch: &mut Batch) -> Result
     if meta.len() < offset || (offset > 0 && anchor(&mut file, offset)? != state.anchor) {
         return Err(Error::Reset);
     }
-    file.seek(SeekFrom::Start(offset)).map_err(|_| Error::Io)?;
-    let available = meta.len() - offset;
-    let budget = available.min(limits.bytes as u64);
-    let mut reader = BufReader::with_capacity(32768, (&mut file).take(budget));
-    let mut line = Vec::new();
-    let mut pending = false;
-    for _ in 0..limits.records {
-        if batch.bytes_read >= budget {
-            break;
-        }
-        line.clear();
-        let start = state.offset;
-        let complete = loop {
-            let buf = reader.fill_buf().map_err(|_| Error::Io)?;
-            if buf.is_empty() {
-                break false;
-            }
-            let newline = buf.iter().position(|&b| b == b'\n');
-            let len = newline.unwrap_or(buf.len());
-            if state.skipping.is_none() {
-                if line.len() + len > limits.record_bytes {
-                    state.skipping = Some(start)
-                } else {
-                    line.extend_from_slice(&buf[..len]);
+    let progress = scan(
+        &mut file,
+        &meta,
+        offset,
+        state.skipping,
+        limits,
+        |position, size, payload| {
+            let base = Event {
+                runtime: source.runtime,
+                position,
+                session_id: cursor.session.clone(),
+                ..Default::default()
+            };
+            let out = &mut batch.events;
+            let before = out.len();
+            let result = if let Some(line) = payload {
+                match source.runtime {
+                    #[cfg(feature = "transcript-codex")]
+                    Runtime::Codex => codex::parse(
+                        line,
+                        cursor.codex.as_mut().ok_or(Error::InvalidCursor)?,
+                        base.clone(),
+                        out,
+                        source.key.as_ref(),
+                    ),
+                    #[cfg(feature = "transcript-claude")]
+                    Runtime::Claude => claude::parse(
+                        line,
+                        cursor.claude.as_mut().ok_or(Error::InvalidCursor)?,
+                        base.clone(),
+                        out,
+                        source.key.as_ref(),
+                    ),
+                    _ => return Err(Error::Unsupported),
                 }
+            } else {
+                Err(Diagnostic::Oversized)
+            };
+            if let Err(reason) = result {
+                out.truncate(before);
+                out.push(Event {
+                    kind: Kind::Diagnostic(reason),
+                    bytes: Some(size),
+                    ..base
+                });
             }
-            let consumed = len + usize::from(newline.is_some());
-            reader.consume(consumed);
-            batch.bytes_read += consumed as u64;
-            if newline.is_some() {
-                break true;
+            for (index, event) in out[before..].iter_mut().enumerate() {
+                event.index = index as u32;
+                cursor.identify(source, event)?;
             }
-        };
-        if !complete {
-            if state.skipping.is_some() {
-                state.offset = offset + batch.bytes_read;
-            } else if budget == available {
-                pending = true;
-            } else if start == offset {
-                return Err(Error::InvalidLimits);
-            }
-            break;
-        }
-        state.offset = offset + batch.bytes_read;
-        let base = Event {
-            runtime: source.runtime,
-            position: state.skipping.unwrap_or(start),
-            session_id: cursor.session.clone(),
-            ..Default::default()
-        };
-        let out = &mut batch.events;
-        let before = out.len();
-        let result = if state.skipping.take().is_some() {
-            Err(Diagnostic::Oversized)
-        } else {
-            match source.runtime {
-                #[cfg(feature = "transcript-codex")]
-                Runtime::Codex => codex::parse(
-                    &line,
-                    cursor.codex.as_mut().ok_or(Error::InvalidCursor)?,
-                    base.clone(),
-                    out,
-                    source.key.as_ref(),
-                ),
-                #[cfg(feature = "transcript-claude")]
-                Runtime::Claude => claude::parse(
-                    &line,
-                    cursor.claude.as_mut().ok_or(Error::InvalidCursor)?,
-                    base.clone(),
-                    out,
-                    source.key.as_ref(),
-                ),
-                _ => return Err(Error::Unsupported),
-            }
-        };
-        if let Err(reason) = result {
-            out.truncate(before);
-            out.push(Event {
-                kind: Kind::Diagnostic(reason),
-                bytes: Some(state.offset - base.position - 1),
-                ..base
-            });
-        }
-        for (index, event) in out[before..].iter_mut().enumerate() {
-            event.index = index as u32;
-            cursor.identify(source, event)?;
-        }
-        if out.len() >= 65536 {
-            break;
-        }
-    }
-    batch.pending = pending || state.skipping.is_some();
-    batch.more = !pending && state.offset < meta.len();
+            Ok(out.len() < 65536)
+        },
+    )?;
+    state.offset = progress.offset;
+    state.skipping = progress.skipping;
+    batch.bytes_read = progress.bytes_read;
+    batch.pending = progress.pending;
+    batch.more = progress.more;
     if state.offset != offset {
         let after = file.metadata().map_err(|_| Error::Io)?;
         if after.len() < meta.len()

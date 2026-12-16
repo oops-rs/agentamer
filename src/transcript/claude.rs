@@ -248,22 +248,20 @@ pub(super) fn parse(
     };
     let start = out.len();
     let role = classify(&record, &mut base, synthetic);
-    if role == Some(Role::Assistant) {
-        if !message["usage"].is_null() {
-            let mut e = base.clone();
-            e.kind = if e.request_id.is_none() {
-                Kind::Diagnostic(Diagnostic::MissingIdentity)
-            } else {
-                match usage(&message["usage"]) {
-                    Ok(tokens) => {
-                        e.usage = Some(tokens);
-                        Kind::Usage
-                    }
-                    Err(d) => Kind::Diagnostic(d),
+    if role == Some(Role::Assistant) && !message["usage"].is_null() {
+        let mut e = base.clone();
+        e.kind = if e.request_id.is_none() {
+            Kind::Diagnostic(Diagnostic::MissingIdentity)
+        } else {
+            match usage(&message["usage"]) {
+                Ok(tokens) => {
+                    e.usage = Some(tokens);
+                    Kind::Usage
                 }
-            };
-            out.push(e);
-        }
+                Err(d) => Kind::Diagnostic(d),
+            }
+        };
+        out.push(e);
     }
     if replay {
         base.kind = Kind::Metadata;
