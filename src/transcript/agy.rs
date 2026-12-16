@@ -1,0 +1,369 @@
+//! Short, read-only SQLite snapshots. The two indexes are independent.
+mod decode;
+mod proto;
+
+use super::*;
+use rusqlite::{Connection, ErrorCode, OpenFlags, Row, Rows, config::DbConfig, limits::Limit};
+use sha2::{Digest, Sha256};
+use std::{collections::VecDeque, fs, time::Duration};
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub(super) struct State {
+    identity: Option<(String, String)>,
+    steps: Tail,
+    anchor: Option<i64>,
+    last_was_step: bool,
+    generations: Tail,
+    recent: VecDeque<([u8; 16], TokenUsage)>,
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+struct Tail(VecDeque<(i64, [u8; 16])>);
+
+impl Tail {
+    fn high(&self) -> i64 {
+        self.0.back().map_or(-1, |r| r.0)
+    }
+    fn push(&mut self, row: &Record) {
+        if self.0.len() == 2 {
+            self.0.pop_front();
+        }
+        self.0.push_back((row.idx, row.digest));
+    }
+}
+
+fn sql(error: rusqlite::Error) -> Error {
+    match error.sqlite_error_code() {
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => Error::Busy,
+        Some(ErrorCode::CannotOpen | ErrorCode::SystemIoFailure) => Error::Io,
+        _ => Error::Unsupported,
+    }
+}
+
+fn open(source: &Source) -> Result<Connection, Error> {
+    let path = &source.path;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let resolved = fs::canonicalize(parent)
+        .map_err(|_| Error::Io)?
+        .join(path.file_name().ok_or(Error::InvalidSource)?);
+    for suffix in ["", "-shm", "-wal", "-journal"] {
+        let mut name = resolved.clone().into_os_string();
+        name.push(suffix);
+        match fs::symlink_metadata(&name) {
+            Ok(meta) if meta.is_file() => (),
+            Err(e) if !suffix.is_empty() && e.kind() == std::io::ErrorKind::NotFound => (),
+            _ => return Err(Error::InvalidSource),
+        }
+    }
+    let db = Connection::open_with_flags(
+        resolved,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(sql)?;
+    db.busy_timeout(Duration::from_millis(25)).map_err(sql)?;
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+        .map_err(sql)?;
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)
+        .map_err(sql)?;
+    db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 64 << 20)
+        .map_err(sql)?;
+    Ok(db)
+}
+
+fn identity(db: &Connection) -> Result<(String, String), Error> {
+    // Require real tables and integer indexes before running range queries.
+    let valid:bool = db.query_row(
+        "SELECT (SELECT user_version FROM pragma_user_version)=1 AND
+         (SELECT count(*) FROM pragma_table_list WHERE schema='main' AND type='table'
+          AND name IN ('steps','gen_metadata','trajectory_meta','trajectory_metadata_blob','parent_references'))=5
+         AND (SELECT count(*) FROM pragma_table_info('steps') WHERE pk>0)=1
+         AND (SELECT count(*) FROM pragma_table_info('gen_metadata') WHERE pk>0)=1
+         AND EXISTS(SELECT 1 FROM pragma_table_info('steps') WHERE name='idx' AND pk=1 AND type='INTEGER')
+         AND EXISTS(SELECT 1 FROM pragma_table_info('gen_metadata') WHERE name='idx' AND pk=1 AND type='INTEGER')",[],|row|row.get(0)).map_err(sql)?;
+    if !valid {
+        return Err(Error::Unsupported);
+    }
+    let (root, trajectory, metadata): (String, String, Vec<u8>) = db
+        .query_row(
+            "SELECT cascade_id,trajectory_id,
+          coalesce((SELECT data FROM trajectory_metadata_blob WHERE id='main'), X'')
+         FROM trajectory_meta WHERE trajectory_type IN (1,4)
+         AND NOT EXISTS(SELECT 1 FROM trajectory_metadata_blob WHERE id='main' AND (length(data)>1048576 OR typeof(data)!='blob'))
+         AND length(cascade_id) BETWEEN 1 AND 512 AND length(trajectory_id) BETWEEN 1 AND 512
+         AND NOT EXISTS(SELECT 1 FROM trajectory_meta LIMIT 1 OFFSET 1)
+         AND NOT EXISTS(SELECT 1 FROM parent_references)
+         AND NOT EXISTS(SELECT 1 FROM steps WHERE idx<0)
+         AND NOT EXISTS(SELECT 1 FROM gen_metadata WHERE idx<0)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(sql)?;
+    let fields = proto::Fields::parse(&metadata).map_err(|_| Error::Unsupported)?;
+    if fields
+        .text(5)
+        .map_err(|_| Error::Unsupported)?
+        .is_some_and(|id| !id.is_empty())
+        || fields
+            .text(6)
+            .map_err(|_| Error::Unsupported)?
+            .is_some_and(|id| !id.is_empty() && id != root)
+        || [&root, &trajectory].iter().any(|s| {
+            !s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
+    {
+        return Err(Error::Unsupported);
+    }
+    Ok((root, trajectory))
+}
+
+// Avoid materializing oversized blobs, even for rows being reconciled.
+const STEPS: &str = "SELECT idx,step_type,status,step_format,
+ coalesce(length(metadata),0)+length(step_payload) AS n,
+ CASE WHEN coalesce(length(metadata),0)+length(step_payload)<=?2 THEN coalesce(metadata,X'') END,
+ CASE WHEN coalesce(length(metadata),0)+length(step_payload)<=?2 THEN step_payload END FROM steps";
+const GENERATIONS: &str =
+    "SELECT idx,0,0,0,length(data),X'',CASE WHEN length(data)<=?2 THEN data END FROM gen_metadata";
+
+struct Record {
+    idx: i64,
+    kind: i64,
+    status: i64,
+    digest: [u8; 16],
+    metadata: Vec<u8>,
+    data: Vec<u8>,
+    issue: Option<Diagnostic>,
+}
+impl Record {
+    fn read(row: &Row<'_>, limits: Limits, batch: &mut Batch) -> rusqlite::Result<Self> {
+        let idx = row.get(0)?;
+        let kind: i64 = row.get(1)?;
+        let status: i64 = row.get(2)?;
+        let format: i64 = row.get(3)?;
+        let length: Option<i64> = row.get(4)?;
+        let metadata: Vec<u8> = row.get::<_, Option<_>>(5)?.unwrap_or_default();
+        let data: Vec<u8> = row.get::<_, Option<_>>(6)?.unwrap_or_default();
+        batch.bytes_read += (metadata.len() + data.len()) as u64;
+        let issue = match length {
+            _ if format != 0 => Some(Diagnostic::Unsupported),
+            None => Some(Diagnostic::Malformed),
+            Some(n) if n > limits.record_bytes as i64 => Some(Diagnostic::Oversized),
+            _ => None,
+        };
+        let mut hash = Sha256::new();
+        for n in [
+            kind,
+            status,
+            format,
+            length.unwrap_or(-1),
+            metadata.len() as i64,
+        ] {
+            hash.update(n.to_le_bytes())
+        }
+        hash.update(&metadata);
+        hash.update(&data);
+        let digest = short(hash);
+        Ok(Self {
+            idx,
+            kind,
+            status,
+            digest,
+            metadata,
+            data,
+            issue,
+        })
+    }
+}
+
+fn short(hash: Sha256) -> [u8; 16] {
+    let mut out = [0; 16];
+    out.copy_from_slice(&hash.finalize()[..16]);
+    out
+}
+
+fn verify(
+    db: &Connection,
+    select: &str,
+    tail: &Tail,
+    limits: Limits,
+    batch: &mut Batch,
+) -> Result<(), Error> {
+    if tail.0.is_empty() {
+        return Ok(());
+    }
+    let mut query = db
+        .prepare(&format!("{select} WHERE idx<=?1 ORDER BY idx DESC LIMIT 2"))
+        .map_err(sql)?;
+    let mut rows = query
+        .query([tail.high(), limits.record_bytes as i64])
+        .map_err(sql)?;
+    for expected in tail.0.iter().rev() {
+        let row = rows.next().map_err(sql)?.ok_or(Error::Reset)?;
+        let record = Record::read(row, limits, batch).map_err(sql)?;
+        if *expected != (record.idx, record.digest) {
+            return Err(Error::Reset);
+        }
+    }
+    if rows.next().map_err(sql)?.is_some() {
+        return Err(Error::Reset);
+    }
+    Ok(())
+}
+
+fn next(rows: &mut Rows<'_>, limits: Limits, batch: &mut Batch) -> Result<Option<Record>, Error> {
+    rows.next()
+        .map_err(sql)?
+        .map(|r| Record::read(r, limits, batch))
+        .transpose()
+        .map_err(sql)
+}
+
+fn base(session: &str, idx: i64, generation: bool) -> Event {
+    Event {
+        runtime: Runtime::Agy,
+        session_id: Some(session.into()),
+        position: idx as u64 * 2 + u64::from(generation),
+        ..Event::default()
+    }
+}
+
+pub(super) fn poll(
+    source: &Source,
+    state: &mut State,
+    limits: Limits,
+    batch: &mut Batch,
+) -> Result<(), Error> {
+    let mut db = open(source)?;
+    let tx = db.transaction().map_err(sql)?;
+    let id = identity(&tx)?;
+    if source.expected.as_ref().is_some_and(|s| s != &id.0) {
+        return Err(Error::SessionMismatch);
+    }
+    if state.identity.as_ref().is_some_and(|old| old != &id) {
+        return Err(Error::Reset);
+    }
+    if state.identity.is_none() {
+        let mut meta = base(&id.0, 0, false);
+        meta.index = 2;
+        meta.native_id = Some(id.1.clone());
+        batch.events.push(meta);
+        state.identity = Some(id.clone());
+    }
+    verify(&tx, STEPS, &state.steps, limits, batch)?;
+    verify(&tx, GENERATIONS, &state.generations, limits, batch)?;
+    let select = |sql: &str| tx.prepare(&format!("{sql} WHERE idx>?1 ORDER BY idx"));
+    let mut steps = select(STEPS).map_err(sql)?;
+    let mut gens = select(GENERATIONS).map_err(sql)?;
+    let mut steps = steps
+        .query([state.steps.high(), limits.record_bytes as i64])
+        .map_err(sql)?;
+    let mut gens = gens
+        .query([state.generations.high(), limits.record_bytes as i64])
+        .map_err(sql)?;
+    let initial_step = state.steps.high();
+    let start = batch.bytes_read;
+    let mut step = next(&mut steps, limits, batch)?;
+    let mut generation = None;
+    for count in 0..=limits.records {
+        if generation.is_none()
+            && let Some(row) = next(&mut gens, limits, batch)?
+        {
+            let mut event = base(&id.0, row.idx, true);
+            let mut anchor = None;
+            if let Some(issue) = row.issue {
+                event.kind = Kind::Diagnostic(issue)
+            } else if let Ok(index) = decode::generation(&row.data, &mut event) {
+                anchor = index
+            } else {
+                event.kind = Kind::Diagnostic(Diagnostic::Malformed);
+            }
+            generation = Some((row, anchor, event));
+        }
+        if generation.is_none() && step.is_none() {
+            break;
+        }
+        if count == limits.records || (count > 0 && batch.bytes_read - start > limits.bytes as u64)
+        {
+            batch.more = true;
+            break;
+        }
+        if generation.as_ref().is_some_and(|(_, anchor, _)| {
+            step.as_ref()
+                .is_none_or(|s| anchor.is_none_or(|n| n <= s.idx))
+        }) {
+            let (row, anchor, mut event) = generation.take().ok_or(Error::InvalidCursor)?;
+
+            // A generation without an anchor sorts directly after its
+            // predecessor. Steps already emitted after it require a rebuild.
+            if anchor.is_none() && state.last_was_step {
+                return Err(Error::Reset);
+            }
+            state.last_was_step = false;
+            state.generations.push(&row);
+            if let (Some(id), Some(tokens)) = (&event.request_id, event.usage) {
+                let key = short(Sha256::new().chain_update(id.as_bytes()));
+                if let Some((_, old)) = state.recent.iter().find(|(seen, _)| *seen == key) {
+                    if *old == tokens {
+                        continue;
+                    }
+                    event.kind = Kind::Diagnostic(Diagnostic::Ambiguous);
+                    event.usage = None;
+                } else {
+                    if state.recent.len() == 128 {
+                        state.recent.pop_front();
+                    }
+                    state.recent.push_back((key, tokens));
+                }
+            }
+            if let Some(idx) = anchor {
+                if idx <= initial_step {
+                    return Err(Error::Reset);
+                }
+                if idx <= state.steps.high() {
+                    return Err(Error::Unsupported);
+                }
+                state.anchor = state.anchor.max(anchor);
+                event.native_id = Some(format!("step:{idx}"));
+            }
+            batch.events.push(event);
+        } else if let Some(row) = step.take() {
+            if state.anchor.is_some_and(|idx| row.idx < idx) {
+                return Err(Error::Reset);
+            }
+            state.last_was_step = true;
+            state.steps.push(&row);
+            let mut event = base(&id.0, row.idx, false);
+            let mut extra = None;
+            if let Some(issue) = row.issue {
+                event.kind = Kind::Diagnostic(issue)
+            } else {
+                match decode::step(
+                    row.kind,
+                    row.status,
+                    &row.metadata,
+                    &row.data,
+                    &mut event,
+                    source,
+                ) {
+                    Ok(second) => extra = second,
+                    Err(_) => {
+                        event = Event {
+                            kind: Kind::Diagnostic(Diagnostic::Malformed),
+                            ..base(&id.0, row.idx, false)
+                        }
+                    }
+                }
+            }
+            batch.events.push(event);
+            if let Some(mut second) = extra {
+                second.index = 1;
+                batch.events.push(second)
+            }
+            step = next(&mut steps, limits, batch)?;
+        }
+    }
+    Ok(())
+}

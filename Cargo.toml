@@ -21,8 +21,13 @@ claude = ["pty", "dep:serde_json", "dep:sha2"]
 agy = ["pty", "dep:serde_json"]
 runtime = ["process", "pty", "terminal", "codex", "claude", "agy"]
 test-support = ["runtime"]
+transcript-codex = ["dep:hmac", "serde_json?/raw_value", "dep:serde", "dep:serde_json", "dep:sha2", "dep:libc"]
+transcript-claude = ["dep:hmac", "dep:serde", "dep:serde_json", "dep:sha2", "dep:libc"]
+transcript-agy = ["dep:hmac", "dep:serde", "dep:serde_json", "dep:sha2", "dep:rusqlite", "dep:libc"]
 
 [dependencies]
+hmac = { version = "0.12", optional = true }
+rusqlite = { version = "0.39", optional = true, features = ["bundled", "limits"] }
 anyhow = { version = "1", optional = true }
 sha2 = { version = "0.10", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
@@ -84,3 +89,11 @@ required-features = ["pty"]
 [[example]]
 name = "harness_config"
 required-features = ["claude", "agy", "codex"]
+
+[[example]]
+name = "transcript_bench"
+required-features = ["transcript-codex", "transcript-claude", "transcript-agy"]
+
+[[example]]
+name = "observe"
+required-features = ["transcript-codex", "transcript-claude", "transcript-agy"]
