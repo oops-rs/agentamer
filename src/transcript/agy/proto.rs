@@ -106,6 +106,14 @@ impl<'a> Fields<'a> {
         Self::parse(self.data(tag)?.ok_or(Invalid)?)
     }
 
+    #[cfg(feature = "transcript-content")]
+    pub(super) fn messages(&self, tag: u32) -> impl Iterator<Item = Checked<Self>> {
+        self.all(tag).map(|w| match w {
+            Wire::Data(b) => Self::parse(b),
+            _ => Err(Invalid),
+        })
+    }
+
     pub(super) fn user_text(&self) -> Checked<Option<String>> {
         let mut parts = Vec::new();
         for item in self.all(3) {

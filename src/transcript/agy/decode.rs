@@ -79,13 +79,12 @@ fn size(event: &mut Event, value: Option<&str>, key: Option<&[u8; 32]>) {
 }
 
 pub(super) fn step(
-    kind: i64,
-    status: i64,
-    metadata: &[u8],
-    data: &[u8],
+    row: &super::Record,
     event: &mut Event,
     source: &Source,
+    #[cfg(feature = "transcript-content")] mut blocks: Option<&mut [Vec<Block>; 2]>,
 ) -> Checked<Option<Event>> {
+    let (kind, status, metadata, data) = (row.kind, row.status, &row.metadata, &row.data);
     let meta = Fields::parse(metadata)?;
     event.timestamp = meta.timestamp(1)?;
     if status == 5 {
@@ -103,8 +102,30 @@ pub(super) fn step(
                 Some(6) => Role::Injected,
                 _ => Role::Unknown,
             });
-            let user = step.required(19)?.user_text()?;
+            let input = step.required(19)?;
+            let user = input.user_text()?;
             size(event, user.as_deref(), None);
+            #[cfg(feature = "transcript-content")]
+            if let Some(out) = blocks.as_deref_mut() {
+                event.native_id = input.text(19)?.filter(|s| label(s)).map(String::from);
+                if let Some(text) = user {
+                    out[0].push(Block::Text(text));
+                } else if let Some(query) = input.text(1)? {
+                    out[0].push(Block::Text(query.into()));
+                }
+                for item in input.messages(3) {
+                    let scope = item?.nested(2)?;
+                    for tag in [1, 2] {
+                        let path = scope.nested(tag)?;
+                        attachment(&mut out[0], path.text(5)?.or(path.text(1)?), None);
+                    }
+                }
+                for image in input.messages(5) {
+                    let image = image?;
+                    attachment(&mut out[0], image.text(4)?, image.text(2)?);
+                }
+                media(&input, 9, &mut out[0])?;
+            }
         }
         15 => {
             let planner = step.required(20)?;
@@ -112,6 +133,22 @@ pub(super) fn step(
             if let Some(reply) = reply {
                 event.kind = Kind::Message(Role::Assistant);
                 size(event, Some(reply), None);
+                #[cfg(feature = "transcript-content")]
+                if let Some(out) = blocks.as_deref_mut() {
+                    out[0].push(Block::Text(reply.into()));
+                }
+            }
+            #[cfg(feature = "transcript-content")]
+            if let Some(out) = blocks.as_deref_mut() {
+                event.native_id = planner
+                    .text(6)?
+                    .or(planner.text(15)?)
+                    .filter(|s| label(s))
+                    .map(String::from);
+                media(&planner, 20, &mut out[0])?;
+                if let Some(reason) = planner.number(12)? {
+                    out[0].push(Block::Stop(format!("agy:{reason}")));
+                }
             }
             if matches!(status, 6 | 12) {
                 let mut interrupted = event.clone();
@@ -120,13 +157,42 @@ pub(super) fn step(
                 return Ok(Some(interrupted));
             }
         }
-        17 => event.kind = Kind::RuntimeError,
+        17 => {
+            event.kind = Kind::RuntimeError;
+            #[cfg(feature = "transcript-content")]
+            if let Some(out) = blocks.as_deref_mut() {
+                let error = step.nested(24)?;
+                if error.number(5)? == Some(1)
+                    && let Some(msg) = error.nested(3)?.text(1)?.or(step.nested(31)?.text(1)?)
+                {
+                    out[0].push(Block::Error(msg.into()));
+                }
+            }
+        }
         23 if status == 3 => {
-            step.required(30)?;
+            let _checkpoint = step.required(30)?;
+            #[cfg(feature = "transcript-content")]
+            if let Some(out) = blocks.as_deref_mut() {
+                for tag in [4, 5, 6] {
+                    if let Some(text) = _checkpoint.text(tag)? {
+                        out[0].push(Block::Text(text.into()));
+                    }
+                }
+            }
             event.kind = Kind::Compaction(CompactionKind::Checkpoint);
         }
         23 => (),
-        101 => event.kind = Kind::Message(Role::System),
+        101 => {
+            event.kind = Kind::Message(Role::System);
+            #[cfg(feature = "transcript-content")]
+            if let Some(out) = blocks {
+                let system = step.nested(114)?;
+                if let Some(text) = system.text(1)? {
+                    out[0].push(Block::Text(text.into()));
+                }
+                media(&system, 6, &mut out[0])?;
+            }
+        }
         132 => {
             let original = meta.nested(4)?;
             let edited = meta.nested(29)?;
@@ -138,15 +204,27 @@ pub(super) fn step(
             event.call_id = original.text(1)?.filter(|s| label(s)).map(String::from);
             event.tool_name = Some(name.into());
             event.kind = Kind::ToolCall;
-            size(
-                event,
-                edited.text(3)?.or(original.text(3)?),
-                source.key.as_ref(),
-            );
+            let args = edited.text(3)?.or(original.text(3)?);
+            size(event, args, source.key.as_ref());
+            #[cfg(feature = "transcript-content")]
+            if let (Some(out), Some(args)) = (blocks.as_deref_mut(), args) {
+                out[0].push(Block::Arguments(args.into()));
+            }
             if !matches!(status, 3 | 4 | 6 | 7 | 12) {
                 return Ok(None);
             }
             let result = step.required(140)?.nested(2)?;
+            #[cfg(feature = "transcript-content")]
+            if let Some(out) = blocks.as_deref_mut() {
+                if let Some(text) = result.text(1)? {
+                    out[1].push(Block::Output(text.into()));
+                }
+                media(&result, 4, &mut out[1])?;
+                attachment(&mut out[1], result.text(7)?, None);
+                if let Some(msg) = step.nested(31)?.text(1)? {
+                    out[1].push(Block::Error(msg.into()));
+                }
+            }
             let mut output = event.clone();
             output.kind = Kind::ToolResult;
             output.bytes = None;
@@ -166,6 +244,12 @@ pub(super) fn step(
                 if payload.text(1)? == Some("type.googleapis.com/exa.cortex.core.tools.RunCommand")
                 {
                     let command = payload.required(2)?;
+                    #[cfg(feature = "transcript-content")]
+                    if let Some(out) = blocks
+                        && let Some(cmd) = command.text(6)?
+                    {
+                        out[0].push(Block::Command(cmd.into()));
+                    }
                     if command.number(8)?.unwrap_or_default() == 0 {
                         output.exit_code = Some(
                             i32::try_from(command.number(1)?.unwrap_or_default() as i64)
@@ -181,7 +265,35 @@ pub(super) fn step(
             }
             return Ok(Some(output));
         }
-        _ => event.kind = Kind::Diagnostic(Diagnostic::UnknownRecord),
+        _ => {
+            event.kind = Kind::Diagnostic(Diagnostic::UnknownRecord);
+            #[cfg(feature = "transcript-content")]
+            if let Some(out) = blocks {
+                out[0].push(Block::Unsupported);
+            }
+        }
     }
     Ok(None)
+}
+
+#[cfg(feature = "transcript-content")]
+fn attachment(out: &mut Vec<Block>, reference: Option<&str>, mime: Option<&str>) {
+    if let Some(reference) = reference.filter(|s| !s.is_empty()) {
+        out.push(Block::Attachment {
+            reference: reference.into(),
+            media_type: mime.map(str::to_owned),
+        });
+    }
+}
+#[cfg(feature = "transcript-content")]
+fn media(fields: &Fields<'_>, tag: u32, out: &mut Vec<Block>) -> Checked<()> {
+    for item in fields.messages(tag) {
+        let item = item?;
+        attachment(
+            out,
+            item.text(5)?.or(item.text(25)?).or(item.text(8)?),
+            item.text(1)?,
+        );
+    }
+    Ok(())
 }
