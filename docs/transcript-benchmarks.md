@@ -1,5 +1,9 @@
 # Transcript benchmark
 
+These are earlier feature-branch measurements. For the integrated build,
+see [RC measurements](rc-perf.md) and [dependency controls](rc-compatibility.md).
+
+
 Run locally from the repository root. The example generates disposable files,
 opens a writer only on its own synthetic SQLite fixture and makes zero model
 or network calls. Fetch dependencies before running offline.

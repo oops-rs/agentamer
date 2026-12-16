@@ -40,8 +40,8 @@ AGENTAMER_REQUIRE_REAL_HARNESSES=1 cargo test --locked
 ```
 
 Use a test environment free of user credentials and inherited session
-markers. The switch requires local Codex discovery only. Claude and agy
-coverage uses fixtures. See [compatibility](compatibility.md).
+markers. In the Cargo suite the switch requires local Codex discovery only.
+The separate scripts below exercise Claude and agy in temporary profiles. See [compatibility](compatibility.md).
 
 ## Evidence and failure injection
 

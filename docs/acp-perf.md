@@ -1,5 +1,9 @@
 # ACP duplex performance
 
+These are earlier feature-branch measurements. For the integrated build,
+see [RC measurements](rc-perf.md) and [dependency controls](rc-compatibility.md).
+
+
 Run on Unix with an explicit reference checkout. The script creates a temporary
 Cargo consumer outside both repositories. It resolves cached dependencies
 offline and links either the reference crate or Agentamer, never both.

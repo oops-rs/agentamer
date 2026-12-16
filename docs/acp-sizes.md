@@ -1,5 +1,9 @@
 # ACP consumer ablation
 
+These are earlier feature-branch measurements. For the integrated build,
+see [RC measurements](rc-perf.md) and [dependency controls](rc-compatibility.md).
+
+
 Each probe uses an independent temporary Cargo workspace, an empty target
 directory and one path dependency. The script starts resolution from the
 corresponding repository lockfile and uses Cargo offline. Prepare cached

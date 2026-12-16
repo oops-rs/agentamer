@@ -15,7 +15,7 @@ for PTY sessions and async harness operations.
 Other Unix systems may support PTYs without process generations. Child
 enumeration reports `Unsupported` on targets without an implementation.
 OS snapshots are transient. PID and start-time resolution depend on the OS.
-The CI targets are Ubuntu 22.04, macOS 15 and Windows Server 2022.
+The CI targets are Ubuntu 22.04, macos-latest and Windows Server 2022.
 
 ## Harness capability checks
 

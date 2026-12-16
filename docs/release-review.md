@@ -35,7 +35,7 @@ The last three probes require macOS and installed binaries. Use the
 [compaction](compaction.md) guides for isolation details and results.
 No production provider was exercised. On this Mac 159 unit, 80 integration
 and four documentation tests passed together. The ignored history timing
-case runs separately. The initial integration passed 158 unit, 60 integration
+case runs separately. The initial integration passed 158 unit, 58 integration
 and four documentation tests before hardening. The feature branches had
 individually passed their local gates. A previous forced-exit probe had
 observed a residual group member, documented in the real ACP guide.
@@ -59,6 +59,8 @@ provide no native execution evidence. No remote workflow was run.
 | Medium | Keyed Claude argument hashes varied under dependency feature unification | Sort nested object keys for fingerprints and exercise preserve_order |
 | Medium | The pre-integration overlay duplicated files and hosted docs omitted new APIs | Run acp_observer directly and enable production features in docs.rs metadata |
 
+All four ACP cases above were independently rerun after the changes.
+The initial scoped approval tests showed why the caller matters.
 The original fixture which expected ReadOnly to block service writes also
 needed an explicit caller-side restriction. Service authority is a separate
 decision, tested across five permission policies. [Service limits](acp-services.md)

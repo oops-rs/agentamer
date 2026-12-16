@@ -1,5 +1,9 @@
 # Consumer dependency and release size experiment
 
+These are earlier feature-branch measurements. For the integrated build,
+see [RC measurements](rc-perf.md) and [dependency controls](rc-compatibility.md).
+
+
 Run from the checkout with Python 3, Cargo and the platform `size` utility
 on macOS or Linux.
 
