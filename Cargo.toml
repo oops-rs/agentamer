@@ -76,7 +76,7 @@ unwrap_used = "warn"
 
 [package.metadata.docs.rs]
 all-features = false
-features = ["runtime", "acp", "transcript-codex", "transcript-claude", "transcript-agy"]
+features = ["runtime", "acp", "transcript-content", "transcript-codex", "transcript-claude", "transcript-agy"]
 rustdoc-args = ["--cfg", "docsrs"]
 
 [profile.release]
@@ -108,3 +108,7 @@ required-features = ["transcript-codex", "transcript-claude", "transcript-agy"]
 [[example]]
 name = "acp_workspace"
 required-features = ["acp-test-support"]
+
+[[example]]
+name = "content_pages"
+required-features = ["transcript-content", "transcript-codex", "transcript-claude", "transcript-agy"]

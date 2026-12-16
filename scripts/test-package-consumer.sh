@@ -19,9 +19,9 @@ mkdir -p "$tmp/consumer/src" "$tmp/consumer/tests"
 cd "$tmp/consumer"
 cp "$lib/Cargo.lock" .
 cp "$lib/tests/standalone.rs" tests/
-cp "$lib/tests/"{acp_host.rs,acp_lifecycle.rs,acp_observer.rs,acp_scripted.rs,codex_transcript.rs,claude_transcript.rs,agy_transcript.rs,agy_schema.sql} tests/
+cp "$lib/tests/"{content_jsonl.rs,content_agy.rs,acp_host.rs,acp_lifecycle.rs,acp_observer.rs,acp_scripted.rs,codex_transcript.rs,claude_transcript.rs,agy_transcript.rs,agy_schema.sql} tests/
 mkdir -p examples
-cp "$lib/examples/acp_session.rs" examples/
+cp "$lib/examples/"{acp_session.rs,content_pages.rs} examples/
 cp "$lib/examples/pty_session.rs" src/main.rs
 cat >Cargo.toml <<TOML
 [workspace]
@@ -36,6 +36,7 @@ default = ["runtime"]
 process = ["agentamer/process"]
 acp = ["agentamer/acp", "dep:tokio"]
 acp-test-support = ["acp", "agentamer/acp-test-support", "dep:anyhow"]
+transcript-content = ["agentamer/transcript-content"]
 transcript-codex = ["agentamer/transcript-codex"]
 transcript-claude = ["agentamer/transcript-claude"]
 transcript-agy = ["agentamer/transcript-agy", "dep:rusqlite"]
@@ -57,6 +58,10 @@ serde_json = "1"
 [[example]]
 name = "acp_session"
 required-features = ["acp-test-support"]
+
+[[example]]
+name = "content_pages"
+required-features = ["transcript-content", "readers"]
 
 [[bin]]
 name = "consumer"
@@ -162,6 +167,8 @@ cargo test --locked --no-default-features --features transcript-agy --test agy_t
 for combination in readers acp,readers runtime,acp,readers; do
     cargo test --locked --no-default-features --features "$combination" --tests
 done
+cargo test --locked --no-default-features --features readers,transcript-content --test content_jsonl --test content_agy
+cargo run --locked --no-default-features --features readers,transcript-content --example content_pages
 cargo test --locked --no-default-features --features process
 cargo test --locked --no-default-features --features acp --test acp_lifecycle --test acp_host
 cargo test --locked --no-default-features --features acp-test-support --test acp_scripted
