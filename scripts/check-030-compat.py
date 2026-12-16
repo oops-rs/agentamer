@@ -1,5 +1,6 @@
 """Offline external host probe. Input must be a trusted 0.3.0 .crate."""
 import argparse
+import hashlib
 from contextlib import chdir
 import json
 import os
@@ -114,11 +115,18 @@ def main():
         with tarfile.open(args.archive) as archive:
             archive.extractall(root, filter="data")
         package = root / "agentamer-0.3.0"
-        assert (package / "Cargo.toml").is_file()
+        manifest = tomllib.loads((package / "Cargo.toml").read_text())
+        assert manifest["package"]["version"] == "0.3.0"
+        assert manifest["package"]["rust-version"] == "1.95"
+        vcs = json.loads((package / ".cargo_vcs_info.json").read_text())["git"]
+        assert not vcs.get("dirty")
+        head = subprocess.check_output(["git", "-C", ROOT, "rev-parse", "HEAD"], text=True).strip()
+        assert vcs["sha1"] == head, "archive checkout mismatch"
+        print("archive", hashlib.sha256(args.archive.read_bytes()).hexdigest(), head, flush=True)
         host = root / "host"
         (host / "src").mkdir(parents=True)
         shutil.copy(Path(__file__).with_suffix(".rs"), host / "src/main.rs")
-        shutil.copy(ROOT / "tests/agy_schema.sql", host / "src")
+        shutil.copy(package / "tests/agy_schema.sql", host / "src")
         with chdir(host):
             os.environ["CARGO_TARGET_DIR"] = str(root / "target")
             baseline = probe("baseline", package)
