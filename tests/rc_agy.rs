@@ -1,0 +1,103 @@
+#![cfg(feature = "transcript-agy")]
+use agentamer::transcript::*;
+use rusqlite::Connection;
+use tempfile::{TempDir, tempdir};
+
+fn fixture() -> (TempDir, Connection, Transcript) {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("example.db");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(include_str!("agy_schema.sql")).unwrap();
+    let reader = Transcript::open(Source::agy_database(path).expect_session("demo")).unwrap();
+    (dir, db, reader)
+}
+
+#[test]
+fn late_duplicate_cannot_hide_a_crossing() {
+    let (_dir, db, reader) = fixture();
+    db.execute_batch(
+        "
+        INSERT INTO steps(idx,step_type,status,metadata,step_payload,step_format)
+        VALUES (3,23,3,X'',X'08172003F20100',0);
+        INSERT INTO gen_metadata(idx,data) VALUES (0,X'0A092207100130185A01611001');
+    ",
+    )
+    .unwrap();
+    let limits = Limits::default();
+    let first = reader.poll(&Cursor::default(), limits).unwrap();
+    assert_eq!(first.events[1].kind, Kind::Usage);
+    assert_eq!(
+        first.events[2].kind,
+        Kind::Compaction(CompactionKind::Checkpoint)
+    );
+    // Replay the first request, then append an unanchored usage record.
+    db.execute_batch(
+        "
+        INSERT INTO gen_metadata(idx,data) SELECT 1,data FROM gen_metadata WHERE idx=0;
+        INSERT INTO gen_metadata(idx,data) VALUES (2,X'0A092207100130185A0162');
+    ",
+    )
+    .unwrap();
+    let fresh = reader.poll(&Cursor::default(), limits).unwrap();
+    assert_eq!(fresh.events[2].request_id.as_deref(), Some("b"));
+    assert_eq!(fresh.events[3], first.events[2]);
+    assert!(matches!(
+        reader.poll(&first.next, limits),
+        Err(Error::Reset)
+    ));
+}
+
+#[test]
+fn malformed_generation_discards_partial_identity() {
+    let (_dir, db, reader) = fixture();
+    // Valid counters and response ID followed by a bytes field for numeric model.
+    db.execute_batch("INSERT INTO gen_metadata(idx,data) VALUES (0,X'0A0B2209100130185A01610A00')")
+        .unwrap();
+    let batch = reader.poll(&Cursor::default(), Limits::default()).unwrap();
+    assert_eq!(
+        batch.events[1].kind,
+        Kind::Diagnostic(Diagnostic::Malformed)
+    );
+    assert!(batch.events[1].request_id.is_none());
+}
+
+#[cfg(feature = "transcript-content")]
+#[test]
+fn reverse_restart_bounds_and_partial_projection() {
+    let (_dir, db, reader) = fixture();
+    // Planner text "hidden" followed by a media field with the wrong wire type.
+    db.execute_batch(
+        "
+        INSERT INTO steps(idx,step_type,status,metadata,step_payload,step_format)
+        SELECT column1,15,3,X'',X'080F2003A2010B0A0668696464656EA00101',0
+        FROM (VALUES(0),(2),(4),(6),(8));
+    ",
+    )
+    .unwrap();
+    let view = reader.content();
+    let limits = Limits {
+        bytes: 1,
+        record_bytes: 18,
+        ..Limits::default()
+    };
+    let latest = view.latest(limits).unwrap();
+    let saved = serde_json::to_string(&latest.earlier.unwrap()).unwrap();
+    assert!(!saved.contains("hidden"));
+    let cursor = serde_json::from_str(&saved).unwrap();
+    let page = view.before(&cursor, limits).unwrap();
+    // Two verified anchors, one accepted row, one lookahead and one predecessor.
+    assert_eq!(page.bytes_read, 5 * 18);
+    assert_eq!(page.records.len(), 1);
+    let record = &page.records[0];
+    assert_eq!(record.event.position, 12);
+    assert_eq!(record.event.kind, Kind::Diagnostic(Diagnostic::Malformed));
+    assert_eq!(record.event.bytes, None);
+    assert_eq!(record.blocks, [Block::Unsupported]);
+    assert!(!format!("{record:?}").contains("hidden"));
+    assert_eq!(
+        view.poll(&page.next, limits).unwrap().records,
+        latest.records
+    );
+    db.execute_batch("INSERT INTO steps SELECT 7,step_type,status,NULL,metadata,NULL,NULL,NULL,NULL,step_payload,step_format FROM steps WHERE idx=6").unwrap();
+    assert!(matches!(view.before(&cursor, limits), Err(Error::Reset)));
+}
