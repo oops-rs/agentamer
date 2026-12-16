@@ -1,4 +1,5 @@
 """macOS isolated agy ACP acceptance with a synthetic Gemini gateway and stdio MCP."""
+from contextlib import closing
 import http.server
 import json
 import os
@@ -103,7 +104,7 @@ def finish_group(group):
                              capture_output=True, text=True)
     if members.returncode not in (0, 1):
         raise SystemExit("cannot verify isolated process group")
-    with select.kqueue() as queue:
+    with closing(select.kqueue()) as queue:
         for pid in map(int, members.stdout.split()):
             event = select.kevent(pid, filter=select.KQ_FILTER_PROC,
                                   flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
