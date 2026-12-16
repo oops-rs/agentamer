@@ -19,6 +19,9 @@ mkdir -p "$tmp/consumer/src" "$tmp/consumer/tests"
 cd "$tmp/consumer"
 cp "$lib/Cargo.lock" .
 cp "$lib/tests/standalone.rs" tests/
+cp "$lib/tests/acp_scripted.rs" tests/
+mkdir -p examples
+cp "$lib/examples/acp_session.rs" examples/
 cp "$lib/examples/pty_session.rs" src/main.rs
 cat >Cargo.toml <<TOML
 [workspace]
@@ -31,6 +34,8 @@ edition = "2024"
 [features]
 default = ["runtime"]
 process = ["agentamer/process"]
+acp = ["agentamer/acp", "dep:tokio"]
+acp-test-support = ["acp", "agentamer/acp-test-support", "dep:anyhow"]
 runtime = ["process", "agentamer/runtime", "dep:anyhow", "dep:tokio"]
 
 [dependencies]
@@ -40,6 +45,11 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"], optio
 
 [dev-dependencies]
 tempfile = "3"
+serde_json = "1"
+
+[[example]]
+name = "acp_session"
+required-features = ["acp-test-support"]
 
 [[bin]]
 name = "consumer"
@@ -102,6 +112,9 @@ for package in metadata["packages"]:
 PY
 cargo test --locked --no-default-features
 cargo test --locked --no-default-features --features process
+cargo check --locked --no-default-features --features acp
+cargo test --locked --no-default-features --features acp-test-support --test acp_scripted
+cargo run --locked --no-default-features --features acp-test-support --example acp_session
 cargo test --locked --test standalone
 cargo build --locked --release --bin consumer
 bin=target/release/consumer
