@@ -92,3 +92,84 @@ out accumulation of live Rust allocations in those samples. It does not
 identify the cause of RSS growth. With 4 KiB messages the two JSONL readers
 reported about 131 MB for replay of a 108 MB file. Forward read-ahead is
 visible in this counter.
+
+## Candidate
+
+Measured a frozen git archive of ba6a85865d26fbcd511f3c724856c892c7a338b2.
+The initial integrated allocation comparison used
+68da7252fe1dba001cb89bb51baa79330ffe3199. Reproduce integrated-alloc
+and allocations with `content --allocations` on the respective archives.
+Use `content --allocations --tools` for allocations-tools. Raw CSV files
+are compressed with `gzip -n`. From the repository root run
+`python3 scripts/content-bench/report.py docs/content-bench/*.csv.gz`.
+
+### 25,600 user messages of 4 KiB each
+
+Median replay throughput in payload MiB/s, higher is faster.
+
+| Reader | v0.2 metadata | Candidate off | Candidate enabled metadata | Trial content | Candidate content | Text reference |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Codex | 894 | 873 | 868 | 632 | 779 | 1831 |
+| Claude | 1012 | 984 | 960 | 754 | 988 | 1773 |
+| agy | 277 | 269 | 269 | 260 | 1367 | 3421 |
+
+Metadata p50 with content compiled in was 3.1%, 5.5% and 2.8% slower than
+v0.2 respectively. Relative to candidate off the differences were +0.6%,
++2.5% and −0.1%. Separate sequential runs cannot resolve small differences
+from host load. The 1 MiB Codex enabled case in particular took 1.43 ms
+versus 1.14 ms off. A separate Codex recheck with `--format codex --smoke` in
+off/on/on/off order gave 1.205/1.187/1.197/1.302 ms. The slowdown did
+not repeat. The following content recheck gave 475 µs for latest. Content replay p50/p95 was 128.32/129.76 ms,
+101.20/102.80 ms and 73.15/74.68 ms respectively.
+
+All latency pairs below are p50/p95 in microseconds. The API returned the
+expected 64 messages on the latest page and the preceding page.
+
+| Reader | Open + latest | Before | Idle | Append one | Reset |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Codex | 470/520 | 447/467 | 39/42 | 41/52 | 16/21 |
+| Claude | 415/446 | 388/414 | 38/39 | 42/47 | 15/20 |
+| agy | 358/670 | 371/503 | 201/224 | 236/281 | 161/191 |
+
+From 1 to 100 MiB of history the latest page counter stayed at 532,480,
+524,288 and 267,085 bytes respectively. Idle stayed at 0, 0 and 8,218 bytes.
+No history-sized rescan was visible in those counters. The first Codex
+1 MiB case ran while a separate allocation run was finishing. Its latest
+median (956 µs) was higher than both larger fixtures (470 µs each).
+There was no CPU isolation or disk-cache eviction.
+
+The streaming forward change reduced reported Codex and Claude replay
+bytes from about 131 MB to file size at this width. For agy only three
+page-edge rows now need full continuity hashes during a forward page,
+in addition to validating the previous cursor. The metadata reader
+continues hashing each row.
+
+### Large output
+
+With 100 one-MiB tool results, content replay p50/p95 in ms was
+184.07/185.44 for Codex, 165.71/174.99 for Claude and 151.53/152.60
+for agy. Trial medians were 227.81, 208.42 and 405.37 ms. The minimal
+reference took 35.74, 36.04 and 24.01 ms. At this width lookahead and
+cursor validation still add read volume. For example, agy idle on 1 MiB
+messages reread 2,097,182 bytes (6.31 ms median) and append read
+4,194,364 bytes (12.44 ms). The bounded row count can still be expensive.
+
+### Memory trade-off
+
+Peak live Rust MiB during replay in the instrumented builds, initial
+integrated → optimized, with equal total text volume of 100 MiB.
+
+| Reader | 4 KiB messages | 1 MiB messages | Allocation + reallocation calls, optimized 1 MiB messages |
+| --- | ---: | ---: | ---: |
+| Codex | 3.26 → 1.30 | 32.02 → 18.05 | 2,206 |
+| Claude | 3.26 → 1.30 | 32.02 → 18.05 | 2,695 |
+| agy | 1.26 → 1.27 | 16.02 → 19.02 | 1,141 |
+
+The JSONL change removed forward page buffering. The agy change retains
+up to three edge rows to avoid hashing every payload. That cost grows
+with individual row width. Across 1–100 MiB histories of 4 KiB messages
+the optimized replay peak stayed below 1.4 MiB of live Rust heap per
+reader. With 1 MiB messages, normal build RSS through replay still reached
+387/390/53.5 MiB for Codex/Claude/agy. The preceding large JSONL latest
+and before phases already contribute to that high water. These are
+observed peaks, not guaranteed process memory bounds.

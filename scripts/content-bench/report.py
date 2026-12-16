@@ -1,5 +1,6 @@
 """Summarize contiguous sample groups from run.py."""
 import csv
+import gzip
 import itertools
 import math
 from pathlib import Path
@@ -12,7 +13,8 @@ def group(row):
 
 print("run format n width op p50_us p95_us payload_MiB/s bytes peak_MiB calls peak_live_MiB")
 for filename in sys.argv[1:]:
-    with open(filename) as stream:
+    reader = gzip.open if filename.endswith(".gz") else open
+    with reader(filename, "rt") as stream:
         for key, rows in itertools.groupby(csv.DictReader(stream), group):
             samples = list(rows)
             expected = 51 if key[-1] in ("append", "idle", "reset") else 21
@@ -27,5 +29,5 @@ for filename in sys.argv[1:]:
             if "calls" in samples[0]:
                 calls = max(int(r["calls"]) for r in samples)
                 live = f'{max(int(r["peak_live"]) for r in samples) / 2**20:.2f}'
-            print(Path(filename).stem, *key, f"{p50:.1f} {p95:.1f} {rate:.1f}",
+            print(Path(filename.removesuffix(".gz")).stem, *key, f"{p50:.1f} {p95:.1f} {rate:.1f}",
                   read, f"{rss:.1f}", calls, live)
