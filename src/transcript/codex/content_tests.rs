@@ -1,0 +1,183 @@
+use super::*;
+use serde_json::json;
+
+fn read(kind: &str, p: Value) -> Vec<ContentRecord> {
+    let line = json!({"type":kind,"timestamp":"time","payload":p}).to_string();
+    let mut out = vec![];
+    project(
+        line.as_bytes(),
+        Event {
+            position: 17,
+            sidechain: true,
+            ..Default::default()
+        },
+        &mut out,
+    )
+    .expect("valid synthetic rollout");
+    assert!(out.iter().all(|r| r.event.position == 17
+        && r.event.sidechain
+        && r.event.timestamp.as_deref() == Some("time")));
+    out
+}
+
+#[test]
+fn ordered_content_and_privacy() {
+    let msg = read(
+        "response_item",
+        json!({"type":"message","id":"a","turn_id":"t","parent_id":"p","role":"assistant","content":[
+        {"type":"output_text","text":"hello"},{"type":"input_image","image_url":"https://example.invalid/x"},
+        {"type":"reasoning_text","text":"hidden"},{"type":"input_image","image_url":"data:image/png;base64,hidden"}]}),
+    );
+    assert_eq!(
+        msg[0].blocks,
+        [
+            Block::Text("hello".into()),
+            Block::Attachment {
+                reference: "https://example.invalid/x".into(),
+                media_type: None
+            },
+            Block::Unsupported,
+            Block::Unsupported
+        ]
+    );
+    let e = &msg[0].event;
+    assert_eq!(
+        (
+            &e.kind,
+            e.native_id.as_deref(),
+            e.turn_id.as_deref(),
+            e.parent_id.as_deref()
+        ),
+        (
+            &Kind::Message(Role::Assistant),
+            Some("a"),
+            Some("t"),
+            Some("p")
+        )
+    );
+    assert!(!format!("{msg:?}").contains("hello"));
+    let reasoning = read(
+        "response_item",
+        json!({"type":"reasoning","summary":"hidden","content":"hidden","encrypted_content":"hidden"}),
+    );
+    assert!(reasoning[0].blocks.is_empty());
+    for role in ["user", "assistant"] {
+        let plain = read(
+            "response_item",
+            json!({"type":"message","role":role,"content":"plain"}),
+        );
+        assert_eq!(plain[0].blocks, [Block::Text("plain".into())]);
+    }
+}
+
+#[test]
+fn metadata_ablation_and_physical_replay() {
+    let mut state = State::default();
+    let mut meta = vec![];
+    let mut content = vec![];
+    for (i,line) in [
+        r#"{"type":"event_msg","payload":{"type":"user_message","message":"hello"}}"#,
+        r#"{"type":"compacted","payload":{"message":"summary","window_id":"w","replacement_history":[{"content":"hidden"}]}}"#,
+        r#"{"type":"compacted","payload":{"message":"summary","window_id":"w"}}"#,
+    ].iter().enumerate(){
+        let base=Event{position:i as u64,..Default::default()};
+        parse(line.as_bytes(),&mut state,base.clone(),&mut meta,None).expect("valid synthetic rollout");
+        project(line.as_bytes(),base,&mut content).expect("valid synthetic rollout");
+    }
+    assert_eq!(meta.len(), 2);
+    assert_eq!(content.len(), 5);
+    assert_eq!(content[0].blocks, [Block::Text("hello".into())]);
+    for i in [2, 4] {
+        assert_eq!(content[i].blocks, [Block::Text("summary".into())]);
+        assert_eq!(content[i].event.position, (i / 2) as u64);
+    }
+}
+
+#[test]
+fn tools_and_status() {
+    let args = r#"{"cmd":"echo hello"}"#;
+    let call = read(
+        "response_item",
+        json!({"type":"function_call","name":"exec_command","call_id":"c","arguments":args}),
+    );
+    assert_eq!(
+        call[0].blocks,
+        [
+            Block::Arguments(args.into()),
+            Block::Command("echo hello".into())
+        ]
+    );
+    let result = read(
+        "response_item",
+        json!({"type":"function_call_output","call_id":"c","output":{"content":[{"type":"input_text","text":"out"}],"stderr":"err","exit_code":2}}),
+    );
+    assert_eq!(result[0].event.call_id.as_deref(), Some("c"));
+    assert_eq!(result[0].event.status, Some(Status::Failure));
+    assert_eq!(
+        result[0].blocks,
+        [Block::Output("out".into()), Block::Stderr("err".into())]
+    );
+    let command = read(
+        "event_msg",
+        json!({"type":"item_completed","item":{"type":"CommandExecution","id":"i","command":["echo","a b"],"aggregated_output":"a b","exit_code":0}}),
+    );
+    assert_eq!(command[0].event.exit_code, Some(0));
+    assert_eq!(
+        command[0].blocks,
+        [
+            Block::Command(r#"["echo","a b"]"#.into()),
+            Block::Output("a b".into())
+        ]
+    );
+    let diff = read(
+        "event_msg",
+        json!({"type":"item_completed","item":{"type":"FileChange","id":"i","changes":{"file":{"type":"update","unified_diff":"+line"}}}}),
+    );
+    assert_eq!(
+        diff[0].blocks,
+        [Block::Diff {
+            path: Some("file".into()),
+            before: None,
+            after: None,
+            patch: Some("+line".into())
+        }]
+    );
+}
+
+#[test]
+fn failures_and_filtering() {
+    let failed = read(
+        "event_msg",
+        json!({"type":"task_complete","error":{"message":"oops","codex_error_info":{"limit":{}}},"stop_reason":"error"}),
+    );
+    assert_eq!(
+        failed[0].blocks,
+        [Block::Error("oops".into()), Block::Stop("limit".into())]
+    );
+    assert_eq!(failed[1].blocks, [Block::Stop("error".into())]);
+    let abort = read(
+        "event_msg",
+        json!({"type":"turn_aborted","reason":"interrupt"}),
+    );
+    assert_eq!(abort[0].event.status, Some(Status::Interrupted));
+    assert_eq!(abort[0].blocks, [Block::Stop("interrupt".into())]);
+    let mut out = vec![];
+    project(br#"{"type":"event_msg","payload":{"thread_id":"other","type":"user_message","message":"hidden"}}"#,Event{session_id:Some("here".into()),..Default::default()},&mut out).expect("valid synthetic rollout");
+    assert_eq!(
+        project(
+            br#"{"type":"response_item","payload":{"type":"unknown"}}"#,
+            Event::default(),
+            &mut out
+        ),
+        Err(Diagnostic::UnknownRecord)
+    );
+    assert_eq!(
+        project(
+            br#"{"type":"response_item","payload":{"type":"message","type":"reasoning"}}"#,
+            Event::default(),
+            &mut out
+        ),
+        Err(Diagnostic::Malformed)
+    );
+    assert!(out.is_empty());
+}

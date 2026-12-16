@@ -173,7 +173,7 @@ impl State {
         payload: &RawValue,
         mut e: Event,
         out: &mut Vec<Event>,
-    ) -> Result<(), Diagnostic> {
+    ) -> Result<Option<String>, Diagnostic> {
         let item: Installation =
             serde_json::from_str(payload.get()).map_err(|_| Diagnostic::Malformed)?;
         e.request_id = item
@@ -188,7 +188,7 @@ impl State {
         if (e.window_id.is_some() && e.window_id == self.last_window)
             || (e.request_id.is_some() && e.request_id == self.last_compaction)
         {
-            return Ok(());
+            return Ok(None);
         }
         self.last_window = e.window_id.clone();
         self.last_compaction = e.request_id.clone();
@@ -198,8 +198,9 @@ impl State {
             e.kind = Kind::Message(Role::Summary);
             e.bytes = Some(message.len() as u64);
             out.push(e);
+            return Ok(Some(message));
         }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -228,7 +229,9 @@ fn result(e: &mut Event, raw: &Value, failed: bool, code: Option<i64>, key: Opti
 }
 
 fn response(p: &Value, e: &mut Event, key: Option<&[u8; 32]>) -> Result<Kind, Diagnostic> {
-    e.native_id = text(&p["id"]).or_else(|| text(&p["id"]["id"]));
+    e.native_id = text(&p["id"])
+        .or_else(|| text(&p["id"]["id"]))
+        .or(e.native_id.take());
     match p["type"].as_str() {
         Some("message") => {
             e.bytes = body(&p["content"]).map(|s| s.len() as u64);
@@ -276,19 +279,38 @@ pub(super) fn parse(
     out: &mut Vec<Event>,
     key: Option<&[u8; 32]>,
 ) -> Result<(), Diagnostic> {
-    let record: Record = serde_json::from_slice(line).map_err(|_| Diagnostic::Malformed)?;
-    e.timestamp = record.timestamp.filter(|s| s.len() <= 64);
     e.model = state.model.clone();
     e.turn_id = state.turn.clone();
     e.sidechain = state.child;
+    let Decoded::Payload(kind, payload) = decode(line, state, &mut e, out)? else {
+        return Ok(());
+    };
+    classify(&kind, &payload, state, e, out, key)
+}
+
+enum Decoded {
+    Skip,
+    Installed(#[cfg_attr(not(feature = "transcript-content"), allow(dead_code))] Option<String>),
+    Payload(String, Value),
+}
+
+fn decode(
+    line: &[u8],
+    state: &mut State,
+    e: &mut Event,
+    out: &mut Vec<Event>,
+) -> Result<Decoded, Diagnostic> {
+    let record: Record = serde_json::from_slice(line).map_err(|_| Diagnostic::Malformed)?;
+    e.timestamp = record.timestamp.filter(|s| s.len() <= 64);
     if matches!(
         record.kind.as_str(),
         "world_state" | "retained_context" | "dynamic_tools_updated"
     ) {
-        return Ok(());
+        return Ok(Decoded::Skip);
     }
     if record.kind == "compacted" {
-        return state.installation(record.payload, e, out);
+        let summary = state.installation(record.payload, e.clone(), out)?;
+        return Ok(Decoded::Installed(summary));
     }
     if super::jsonl::dense(record.payload.get().as_bytes()) {
         return Err(Diagnostic::Oversized);
@@ -301,14 +323,25 @@ pub(super) fn parse(
     if !p["thread_id"].is_null() {
         let thread = thread_id(&p["thread_id"])?;
         if e.session_id.as_ref().is_some_and(|id| id != &thread) {
-            return Ok(());
+            return Ok(Decoded::Skip);
         }
         e.session_id = Some(thread);
     }
     if let Some(turn) = text(&p["turn_id"]) {
         e.turn_id = Some(turn);
     }
-    e.kind = match record.kind.as_str() {
+    Ok(Decoded::Payload(record.kind, p))
+}
+
+fn classify(
+    kind: &str,
+    p: &Value,
+    state: &mut State,
+    mut e: Event,
+    out: &mut Vec<Event>,
+    key: Option<&[u8; 32]>,
+) -> Result<(), Diagnostic> {
+    e.kind = match kind {
         "session_meta" => {
             let resumed = e.session_id.is_some();
             e.session_id = Some(thread_id(p.get("id").unwrap_or(&p["session_id"]))?);
@@ -349,7 +382,7 @@ pub(super) fn parse(
             e.request_id = Some(id);
             Kind::Usage
         }
-        "response_item" => response(&p, &mut e, key)?,
+        "response_item" => response(p, &mut e, key)?,
         "event_msg" => match p["type"].as_str() {
             Some("thread_settings_applied") => {
                 if let Some(model) = text(&p["thread_settings"]["model"]) {
@@ -414,6 +447,18 @@ pub(super) fn parse(
     Ok(())
 }
 
+#[cfg(feature = "transcript-content")]
+mod projection;
+
+#[cfg(feature = "transcript-content")]
+pub(super) fn project(
+    line: &[u8],
+    base: Event,
+    out: &mut Vec<ContentRecord>,
+) -> Result<(), Diagnostic> {
+    projection::project(line, base, out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -454,3 +499,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, feature = "transcript-content"))]
+mod content_tests;
