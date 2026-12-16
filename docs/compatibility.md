@@ -42,3 +42,10 @@ Conversation paths are metadata only. No database schema is assumed.
 The portable suite does not certify any installed Claude or agy version.
 An executable can read or update its normal profile unless the caller scopes
 its environment and verifies how that particular runtime resolves settings.
+
+## Optional transcript readers
+
+Private formats can change independently of the harness control APIs.
+See [Codex](codex-format.md), [Claude](claude-format.md), [agy](agy-format.md)
+and [installed binary probes](real-transcripts.md). The agy harness itself
+continues to provide paths without opening SQLite.

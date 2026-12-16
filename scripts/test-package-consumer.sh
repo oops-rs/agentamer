@@ -31,6 +31,7 @@ edition = "2024"
 [features]
 default = ["runtime"]
 process = ["agentamer/process"]
+observe = ["agentamer/transcript-codex"]
 runtime = ["process", "agentamer/runtime", "dep:anyhow", "dep:tokio"]
 
 [dependencies]
@@ -74,6 +75,17 @@ fn live_binding() -> std::io::Result<()> {
     Ok(())
 }
 RS
+cat >>src/lib.rs <<'RS'
+#[cfg(all(test,feature="observe"))]
+#[test]
+fn transcript_only() {
+    use agentamer::transcript::*;
+    let f = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(f.path(), concat!(r#"{"type":"session_meta","payload":{"id":"fixture"}}"#, "\n")).unwrap();
+    let reader = Transcript::open(Source::codex(f.path()).expect_session("fixture")).unwrap();
+    assert_eq!(reader.context_snapshot().unwrap().session_id.as_deref(), Some("fixture"));
+}
+RS
 # Resolve the consumer root once, retaining the archive's dependency versions.
 cargo tree --all-features --target all -e normal,build --prefix none >tree.txt
 if grep -i '^senate' tree.txt; then
@@ -101,6 +113,7 @@ for package in metadata["packages"]:
         raise SystemExit(f"Unexpected workspace dependency {package['name']}")
 PY
 cargo test --locked --no-default-features
+cargo test --locked --no-default-features --features observe
 cargo test --locked --no-default-features --features process
 cargo test --locked --test standalone
 cargo build --locked --release --bin consumer

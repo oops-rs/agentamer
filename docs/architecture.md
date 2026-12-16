@@ -120,3 +120,11 @@ Windows excludes children proven older than their recorded parent and keeps
 inaccessible candidates. Treat unknown, unsupported or failed observations as
 insufficient evidence for hibernation. Enumeration races with forks and exits,
 and a childless process can still be working.
+
+## Transcript observation
+
+[Transcript readers](transcripts.md) depend on native file formats only.
+The three independent feature gates share a synchronous event and statistics
+layer. SQLite is isolated to agy. Contrast full scans with bounded polling
+in the [benchmarks](transcript-benchmarks.md) and [consumer builds](transcript-sizes.md).
+The [migration guide](senate-migration.md) keeps application policy outside the crate.

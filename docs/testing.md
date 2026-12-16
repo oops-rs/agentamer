@@ -86,3 +86,12 @@ the root, change the feature in this command as needed.
 cargo tree --locked -e normal --prefix none --no-default-features --features process \
   | awk '$1 != "agentamer" {print $1, $2}' | sort -u | wc -l
 ```
+
+## Transcript gates
+
+Run `cargo test --locked --no-default-features --features transcript-codex,transcript-claude,transcript-agy`
+and repeat for each feature alone. For an explicitly authorized synthetic file run
+`cargo run --locked --all-features --example observe -- codex /absolute/path`
+or substitute claude or agy. See [runtime tests](real-transcripts.md),
+[differential fixtures](senate-migration.md), [benchmarks](transcript-benchmarks.md)
+and [dependency checks](transcript-sizes.md).

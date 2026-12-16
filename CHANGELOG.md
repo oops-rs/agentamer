@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Added optional metadata-only Codex, Claude Code and agy readers, bounded
+  incremental cursors, context summaries and opt-in tool fingerprints.
+
 ## 0.1.1
 
 - Fixed Windows process inspection and child enumeration to check `win::alive`
