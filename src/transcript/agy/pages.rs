@@ -59,16 +59,18 @@ pub(in crate::transcript) fn content_page(
     // Only the first and final two rows enter cursor reconciliation.
     // Keep these candidates in ascending order and hash each survivor once.
     let mut edges = VecDeque::with_capacity(3);
+    let mut blocks = 0;
     while let Some(row) = next(&mut rows, limits, &mut batch)? {
         if !edges.is_empty() && batch.bytes_read - start > limits.bytes as u64 {
             break;
         }
         let decoded = row.decode(&id.0, source, true);
         let [first, second] = decoded.blocks;
+        blocks += first.len() + second.len();
         let primary = ContentRecord::new(decoded.first, first);
         let extra = decoded.second.map(|e| ContentRecord::new(e, second));
         if edges.len() == 3 {
-            edges.remove(1);
+            edges.remove(if reverse { 0 } else { 1 });
         }
         if reverse {
             edges.push_front(row);
@@ -80,6 +82,9 @@ pub(in crate::transcript) fn content_page(
             edges.push_back(row);
             records.push_back(primary);
             records.extend(extra);
+        }
+        if blocks >= super::super::content::PAGE_BLOCKS {
+            break;
         }
     }
     let mut marks = edges.into_iter().map(|row| row.mark());

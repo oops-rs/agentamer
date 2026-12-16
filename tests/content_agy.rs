@@ -281,3 +281,52 @@ fn native_ids_system_and_tail_replacement() {
     insert(&db, 3, 101, 3, &[], &field(114, &field(1, b"edited")));
     assert!(matches!(read.poll(&page.next, one()), Err(Error::Reset)));
 }
+
+#[test]
+fn reverse_anchor_keeps_the_last_two_adjacent_rows() {
+    let (_dir, db, reader) = fixture();
+    let view = reader.content();
+    for i in 0..12 {
+        insert(
+            &db,
+            i * 2,
+            14,
+            3,
+            &[24, 4],
+            &field(19, &field(2, b"message")),
+        );
+        let page = view.latest(Limits::default()).unwrap();
+        assert!(view.poll(&page.next, one()).unwrap().records.is_empty());
+    }
+    let limits = Limits {
+        records: 6,
+        ..Limits::default()
+    };
+    let latest = view.latest(limits).unwrap();
+    let prior = view
+        .before(latest.earlier.as_ref().unwrap(), limits)
+        .unwrap();
+    assert_eq!(
+        view.poll(&prior.next, limits).unwrap().records,
+        latest.records
+    );
+    db.execute_batch("UPDATE steps SET status=5 WHERE idx=20")
+        .unwrap();
+    assert!(matches!(view.poll(&latest.next, one()), Err(Error::Reset)));
+}
+
+#[test]
+fn content_reader_surfaces_busy_and_observes_only_committed_wal_rows() {
+    let (_dir, db, reader) = fixture();
+    let r = reader.content();
+    db.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    assert!(matches!(r.latest(one()), Err(Error::Busy)));
+    db.execute_batch("ROLLBACK; PRAGMA journal_mode=WAL; BEGIN IMMEDIATE")
+        .unwrap();
+    insert(&db, 3, 14, 3, &[24, 4], &field(19, &field(2, b"committed")));
+    let edge = r.latest(one()).unwrap();
+    assert!(edge.records.is_empty());
+    db.execute_batch("COMMIT").unwrap();
+    let p = r.poll(&edge.next, one()).unwrap();
+    assert_eq!(p.records[0].blocks, [Block::Text("committed".into())]);
+}
