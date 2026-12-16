@@ -64,3 +64,15 @@ synthetic run with distinct gateway response IDs. Omitting the response
 IDs yielded four missing-identity diagnostics and zero counted requests.
 This demonstrates the difference between successful ACP turns and the
 availability of deduplicable usage in the native database.
+
+## Teardown evidence
+
+One repeat completed the protocol assertions but the parent detected a
+remaining group member immediately after the forced child exit. It killed
+the disposable group and failed that run. The identity and state of that
+member were not recorded. The driver now checks only its own fresh process
+group, uses macOS kernel exit notifications for any remaining descendants
+and fails if the group remains populated. This distinguishes agent exit
+from descendant exit without sleeping. It cannot certify descendants that
+move into another group. The strict follow-up probe passed including the
+independent database check.

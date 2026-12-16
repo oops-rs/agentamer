@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import select
 import shutil
 import signal
 import subprocess
@@ -80,6 +81,35 @@ class Gateway(http.server.BaseHTTPRequestHandler):
         self.wfile.write(f"data: {json.dumps(answer)}\n\n".encode())
 
 
+def finish_group(group):
+    # After the intentional hard exit the disposable agent cannot join its
+    # children. Observe inherited process-group members until kernel exit.
+    # Never search by executable name or touch any unrelated session.
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return
+    members = subprocess.run(["/usr/bin/pgrep", "-g", str(group)],
+                             capture_output=True, text=True)
+    if members.returncode not in (0, 1):
+        raise SystemExit("cannot verify isolated process group")
+    with select.kqueue() as queue:
+        for pid in map(int, members.stdout.split()):
+            event = select.kevent(pid, filter=select.KQ_FILTER_PROC,
+                                  flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                                  fflags=select.KQ_NOTE_EXIT)
+            try:
+                queue.control([event], 0, 0)
+            except ProcessLookupError:
+                continue
+            print("waiting for isolated descendant exit", flush=True)
+            if not queue.control(None, 1, 2):
+                raise SystemExit("isolated descendant still running")
+    final = subprocess.run(["/usr/bin/pgrep", "-g", str(group)], capture_output=True)
+    if final.returncode != 1:
+        raise SystemExit("isolated group still populated")
+
+
 def run(root, gateway, probe, agy):
     cwd = root / "workspace"
     cwd.mkdir()
@@ -103,12 +133,13 @@ def run(root, gateway, probe, agy):
                           start_new_session=True, stdin=subprocess.DEVNULL) as child:
         try:
             code = child.wait(timeout=45)
-        finally:
+            finish_group(child.pid)
+        except BaseException:
             try:
                 os.killpg(child.pid, signal.SIGKILL)
-                raise SystemExit("remaining fixture process group terminated")
             except ProcessLookupError:
                 pass
+            raise
     gateway.shutdown()
     if (code or gateway.calls != 6 or gateway.proofs != 2 or
             (root / "cancel").exists() or (root / "exit").exists()):
