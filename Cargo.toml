@@ -1,10 +1,10 @@
 [package]
 name = "agentamer"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
-description = "A Rust library for hosting, supervising and interacting with native AI coding agents."
+description = "A Rust library for hosting, controlling and observing AI coding agents through native runtimes and ACP."
 repository = "https://github.com/oops-rs/agentamer"
 documentation = "https://docs.rs/agentamer"
 readme = "README.md"

@@ -159,7 +159,7 @@ diagnostic and ordinary debug representations. The current concatenation
 of message blocks loses boundaries, tool wrappers can obscure structured
 diffs and agy skips unneeded fields. Capture any authorized structured
 selection before those reductions. Such a projection requires new privacy,
-retention, resource and compatibility tests. This candidate provides none
+retention, resource and compatibility tests. The 0.2.0 metadata API provides none
 of the content needed for general full-text search or delivery confirmation.
 
 ACP metadata and native usage can be correlated by caller-selected session

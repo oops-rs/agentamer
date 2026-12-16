@@ -1,6 +1,6 @@
 # Compatibility
 
-Agentamer 0.1.x uses Rust 2024 and has an MSRV of 1.95. The locked graph
+Agentamer 0.2.0 uses Rust 2024 and has an MSRV of 1.95. The locked graph
 is checked with Rust 1.95.0. Use a Tokio runtime with I/O and time enabled
 for PTY sessions and async harness operations.
 
@@ -58,7 +58,7 @@ See [Codex](codex-format.md), [Claude](claude-format.md), [agy](agy-format.md)
 and [installed binary probes](real-transcripts.md). The agy harness itself
 continues to provide paths without opening SQLite.
 
-## Integrated release candidate
+## Upgrading from 0.1.1
 
 The [registry comparison](rc-compatibility.md) covers active normal feature
 graphs, native source and external consumer behavior against published

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - Added the optional terminal-free ACP v1 client, strict session restoration,
   permission callbacks, opt-in host services and live metadata.

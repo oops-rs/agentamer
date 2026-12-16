@@ -2,7 +2,7 @@
 
 **Ready with documented limitations.** The local integration branch combines
 ACP 9053c609 and transcript readers 11033e69 on published baseline ce658020.
-The manifest intentionally remains 0.1.1. A new minor version communicates
+The new minor version communicates
 a substantial opt-in API expansion during 0.x development. Existing native
 features remain the default. No change to the declared Rust 1.95 minimum.
 
@@ -43,7 +43,7 @@ observed a residual group member, documented in the real ACP guide.
 Local GNU Linux and Windows x86_64 cross-checks used Cargo Clippy
 `--target TARGET --all-features --all-targets -- -D warnings` with
 target-specific Zig C compiler wrappers for bundled SQLite. These builds
-provide no native execution evidence. No remote workflow was run.
+provide no native execution evidence. Remote CI results are tracked separately on the release PR.
 
 ## Independent review and regression evidence
 

@@ -9,17 +9,16 @@ protocol. You choose the executable, workspace, permissions and persistence.
 
 ## 2. Installation
 
-With a local checkout next to your application, add this dependency to
-`Cargo.toml`. Rust 1.95 or later is required.
+Add Agentamer to `Cargo.toml`. Rust 1.95 or later is required.
 
 ```toml
 [dependencies]
-agentamer = { path = "../agentamer" }
+agentamer = "0.2.0"
 tokio = { version = "1", features = ["rt", "macros", "time", "io-util", "net"] }
 ```
 
 For synchronous process inspection alone, use
-`agentamer = { path = "../agentamer", default-features = false, features = ["process"] }`.
+`agentamer = { version = "0.2.0", default-features = false, features = ["process"] }`.
 Agentamer does not install agent executables.
 
 ## 3. Quick Start

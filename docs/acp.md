@@ -1,11 +1,11 @@
 # Terminal-free ACP sessions
 
-For an independent local consumer, select the client alone. The published
-0.1.1 release predates this feature.
+Select the client alone with default features disabled. ACP is available
+from Agentamer 0.2.0.
 
 ```toml
 [dependencies]
-agentamer = { path = "../agentamer", default-features = false, features = ["acp"] }
+agentamer = { version = "0.2.0", default-features = false, features = ["acp"] }
 tokio = { version = "1", features = ["rt", "macros", "time"] }
 ```
 
