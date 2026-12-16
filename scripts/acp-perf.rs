@@ -13,6 +13,9 @@ use tokio::{
     sync::Barrier,
 };
 
+#[cfg(feature = "rc")]
+mod rc;
+
 const TURNS: usize = 16;
 const CHUNKS: usize = 32;
 
@@ -34,6 +37,8 @@ fn config() -> Config {
     {
         let mut c = Config::new(cwd);
         c.policy = policy;
+        #[cfg(feature = "rc")]
+        rc::configure(&mut c);
         c
     }
 }
@@ -61,6 +66,8 @@ async fn peer(read: DuplexStream, mut write: DuplexStream) {
                     for _ in 0..CHUNKS {
                         write.write_all(chunk.as_bytes()).await.unwrap();
                     }
+                    #[cfg(feature = "rc")]
+                    rc::host_check(&mut lines, &mut write).await;
                     // Permission request is an ordering fence after every chunk.
                     let permission = json!({"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"t","title":"fixture","kind":"edit"},"options":[{"optionId":"deny","name":"Reject","kind":"reject_once"}]}});
                     write
@@ -120,10 +127,12 @@ async fn bench(n: usize) {
     let initial = fds();
     let barrier = Arc::new(Barrier::new(n + 1));
     let mut jobs = tokio::task::JoinSet::new();
-    for _ in 0..n {
+    for _index in 0..n {
         let gate = barrier.clone();
         jobs.spawn(async move {
             let mut d = Data::default();
+            #[cfg(feature = "rc")]
+            let mut observer = rc::Observer::new(_index);
             let (w, remote_read) = tokio::io::duplex(65536);
             let (r, remote_write) = tokio::io::duplex(65536);
             let peer = tokio::spawn(peer(remote_read, remote_write));
@@ -169,6 +178,8 @@ async fn bench(n: usize) {
                             assert_eq!(stop_reason, Some(StopReason::EndTurn));
                             assert!(error.is_none());
                             assert_eq!(chunks, CHUNKS);
+                            #[cfg(feature = "rc")]
+                            observer.observe(i).await;
                             if i < TURNS {
                                 d.completed.push(t.elapsed());
                             }
@@ -205,6 +216,14 @@ async fn bench(n: usize) {
         });
     }
     barrier.wait().await;
+    #[cfg(feature = "metrics")]
+    let tasks = || {
+        tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks()
+    };
+    #[cfg(feature = "metrics")]
+    let idle_tasks = tasks();
     let idle = rss();
     let opened = fds();
     let begin = Instant::now();
@@ -214,6 +233,8 @@ async fn bench(n: usize) {
     barrier.wait().await;
     barrier.wait().await;
     barrier.wait().await;
+    #[cfg(feature = "metrics")]
+    let queued_tasks = tasks();
     let queued = rss();
     barrier.wait().await;
     let mut all = Data::default();
@@ -236,6 +257,8 @@ async fn bench(n: usize) {
         fds(),
         n * (CHUNKS + 2)
     );
+    #[cfg(feature = "metrics")]
+    print!("{idle_tasks} {queued_tasks} {} ", tasks());
 }
 #[tokio::main(flavor = "current_thread")]
 async fn main() {

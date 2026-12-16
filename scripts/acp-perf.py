@@ -34,6 +34,8 @@ version = "0.0.0"
 original = []
 callback = []
 metadata = []
+rc = []
+metrics = []
 [dependencies]
 tokio = {{version="1",features=["macros","rt","sync","time","io-util"]}}
 serde_json = "1"
