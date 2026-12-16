@@ -39,7 +39,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - name: Check and lint every feature slice
         run: |
-          for feature in none process pty terminal codex claude agy runtime default all; do
+          for feature in none process pty terminal codex claude agy acp acp-test-support transcript-codex transcript-claude transcript-agy runtime default all; do
             case "$feature" in
               none) flags=(--no-default-features) ;;
               default) flags=() ;;
@@ -59,6 +59,9 @@ jobs:
       - run: cargo test --locked --examples
       - run: cargo run --locked --example pty_session
       - run: cargo run --locked --example harness_config
+      - run: cargo test --locked --no-default-features --features acp
+      - run: cargo run --locked --no-default-features --features acp-test-support --example acp_session
+      - run: bash scripts/check-features.sh
       - run: cargo package --locked
       - run: cargo fetch --locked
       - run: ./scripts/test-package-consumer.sh

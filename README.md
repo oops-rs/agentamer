@@ -2,24 +2,23 @@
 
 ## 1. What is Agentamer?
 
-Agentamer is a Rust library for running native coding agents under a host
-application. Launch an executable in a pseudoterminal, supervise its process
+Agentamer is a Rust library for hosting, controlling and observing AI coding
+agents through native runtimes and ACP. Launch an executable in a pseudoterminal, supervise its process
 group, maintain a screen without an attached viewer, or use a harness's local
 protocol. You choose the executable, workspace, permissions and persistence.
 
 ## 2. Installation
 
-With a local checkout next to your application, add this dependency to
-`Cargo.toml`. Rust 1.95 or later is required.
+Add Agentamer to `Cargo.toml`. Rust 1.95 or later is required.
 
 ```toml
 [dependencies]
-agentamer = { path = "../agentamer" }
+agentamer = "0.2.0"
 tokio = { version = "1", features = ["rt", "macros", "time", "io-util", "net"] }
 ```
 
 For synchronous process inspection alone, use
-`agentamer = { path = "../agentamer", default-features = false, features = ["process"] }`.
+`agentamer = { version = "0.2.0", default-features = false, features = ["process"] }`.
 Agentamer does not install agent executables.
 
 ## 3. Quick Start
@@ -49,8 +48,9 @@ resizes the PTY and stops the group.
 | `claude` | Session launch or resume, observer hooks, Unix inbox | Session UUID, private settings directory, inbox credentials |
 | `agy` | Antigravity interactive prompt or resume, workspace settings, conversation path | Approved workspace, private settings directory, UUID for resume |
 
-A different interactive executable can use `pty::Launch` directly. For an ACP
-client, the caller implements or supplies the protocol client.
+A different interactive executable can use `pty::Launch` directly. For ACP v1,
+use the [terminal-free client](docs/acp.md) with a native stdio executable or
+a caller-supplied asynchronous transport.
 
 ## 5. Feature Flags
 
@@ -64,10 +64,15 @@ by all dependents.
 | `pty` | `process` plus Tokio PTY or ConPTY sessions |
 | `terminal` | `pty` plus emulation, keyboard, scrollback and prompt detection |
 | `codex`, `claude`, `agy` | Each adds its adapter to `pty` independently |
-| `runtime` (default) | All six functional features |
+| `runtime` (default) | All six native hosting features |
+| `acp` | Async ACP v1, optional host services, explicit session restoration |
+| `acp-test-support` | ACP plus a scripted agent for tests |
+| `transcript-codex` | Synchronous Codex rollout JSONL |
+| `transcript-claude` | Synchronous Claude Code JSONL |
+| `transcript-agy` | Read-only SQLite and bounded Protobuf |
 | `test-support` | `runtime` plus launch inspection and a test writer |
 
-Keep `test-support` out of production graphs. It exposes launch arguments
+Keep `test-support` and `acp-test-support` out of production graphs. It exposes launch arguments
 and environment values. `harness::Scheme` and `terminal::emulation::Scheme`
 refer to the same type when both are enabled.
 
@@ -191,3 +196,17 @@ consumer test.
 ## 13. License
 
 [MIT](LICENSE) © 2026 Wendell Wang.
+
+## Host authorization
+
+ACP starts with no host services and a cleared child environment.
+Enable only the needed capabilities and supply a separate async decision
+for each operation. [Interactive writes](examples/acp_workspace.rs) use
+the default Ask policy. [The session example](examples/acp_session.rs)
+covers stdio, permissions, cancellation and strict resume.
+
+## Read-only native transcripts
+
+Enable `transcript-codex`, `transcript-claude` or `transcript-agy` with
+defaults disabled to observe selected files without launching an agent.
+See [incremental reading and usage semantics](docs/transcripts.md).

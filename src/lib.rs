@@ -25,3 +25,20 @@ mod scheme;
 
 #[cfg(any(feature = "codex", feature = "claude", feature = "agy"))]
 pub mod harness;
+
+#[cfg(feature = "acp")]
+pub mod acp;
+
+#[cfg(any(
+    feature = "transcript-codex",
+    feature = "transcript-claude",
+    feature = "transcript-agy"
+))]
+pub mod transcript;
+
+#[cfg(any(
+    feature = "acp",
+    feature = "transcript-codex",
+    feature = "transcript-claude"
+))]
+mod checked_json;

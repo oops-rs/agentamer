@@ -40,8 +40,8 @@ AGENTAMER_REQUIRE_REAL_HARNESSES=1 cargo test --locked
 ```
 
 Use a test environment free of user credentials and inherited session
-markers. The switch requires local Codex discovery only. Claude and agy
-coverage uses fixtures. See [compatibility](compatibility.md).
+markers. In the Cargo suite the switch requires local Codex discovery only.
+The separate scripts below exercise Claude and agy in temporary profiles. See [compatibility](compatibility.md).
 
 ## Evidence and failure injection
 
@@ -86,3 +86,39 @@ the root, change the feature in this command as needed.
 cargo tree --locked -e normal --prefix none --no-default-features --features process \
   | awk '$1 != "agentamer" {print $1, $2}' | sort -u | wc -l
 ```
+
+## ACP
+
+Use a host without production credentials. The example starts a local copy
+of itself, uses a temporary directory and exercises in-memory strict resume.
+
+```sh
+cargo test --locked --no-default-features --features acp
+cargo test --locked --no-default-features --features acp-test-support
+cargo run --locked --no-default-features --features acp-test-support --example acp_session
+```
+
+The package consumer executes the extracted example and scripted tests.
+Separate probes cover [real agy](real-acp.md), [reference parity](acp-migration.md),
+[launch and transport behavior](acp-transport.md), [performance](acp-perf.md)
+and [build costs](acp-sizes.md).
+
+Run `bash scripts/check-features.sh` for ACP with each reader, all readers,
+default runtime combinations, the preserve_order regression, the restored
+occupancy test and scoped authorization example. The [agy fixture](real-acp.md)
+also verifies the same native conversation through live ACP and SQLite.
+Run `python3 scripts/compaction.py` for [real compaction](compaction.md).
+The [release checklist](release-review.md) links the remaining comparisons.
+
+## Transcript gates
+
+Run `cargo test --locked --no-default-features --features transcript-codex,transcript-claude,transcript-agy`
+and repeat for each feature alone. For an explicitly authorized synthetic file run
+`cargo run --locked --all-features --example observe -- codex /absolute/path`
+or substitute claude or agy. See [runtime tests](real-transcripts.md),
+[differential fixtures](senate-migration.md), [benchmarks](transcript-benchmarks.md)
+and [dependency checks](transcript-sizes.md).
+
+For integrated measurements and the full publication sequence see
+[release review](release-review.md), [resource ablation](rc-perf.md) and
+[registry compatibility](rc-compatibility.md).

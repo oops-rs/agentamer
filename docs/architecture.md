@@ -120,3 +120,50 @@ Windows excludes children proven older than their recorded parent and keeps
 inaccessible candidates. Treat unknown, unsupported or failed observations as
 insufficient evidence for hibernation. Enumeration races with forks and exits,
 and a childless process can still be working.
+
+## ACP
+
+The optional [ACP client](acp.md) owns one transport, one native session and
+one active prompt. It shares Tokio and Unix rustix facilities with native
+hosting. The ACP terminal callback captures two pipes. A PTY would change
+command behavior and add terminal state that the protocol never requests.
+Process inspection cannot replace an owned child handle and wait operation.
+Applications needing platform job control can pass streams to start and
+retain process ownership. Registration, permission routing, persistence
+and business acceptance stay with the application.
+
+The pinned MIT source and [migration inventory](acp-migration.md) provide
+the compatibility baseline. A second SDK would require translating the
+existing public tool, permission and configuration shapes, auditing another
+transport and revalidating replay semantics. This implementation keeps
+the small decoded v1 subset under direct test. Future schema evolution
+requires explicit review. No external SDK size or performance is inferred.
+See [feature comparisons](acp-sizes.md) and [session workloads](acp-perf.md).
+
+## Transcript observation
+
+[Transcript readers](transcripts.md) depend on native file formats only.
+The three independent feature gates share a synchronous event and statistics
+layer. SQLite is isolated to agy. Contrast full scans with bounded polling
+in the [benchmarks](transcript-benchmarks.md) and [consumer builds](transcript-sizes.md).
+The [migration guide](senate-migration.md) keeps application policy outside the crate.
+
+## Metadata and future content access
+
+JSONL and database readers feed ordered, metadata-only events. The native
+decoders already visit text, tool arguments and output slices transiently
+for byte accounting. A future opt-in projection can consume these values
+while the decoder owns the record, after identity and access checks. Reuse
+the cursor and ordering logic. Keep content outside cursor, aggregate,
+diagnostic and ordinary debug representations. The current concatenation
+of message blocks loses boundaries, tool wrappers can obscure structured
+diffs and agy skips unneeded fields. Capture any authorized structured
+selection before those reductions. Such a projection requires new privacy,
+retention, resource and compatibility tests. The 0.2.0 metadata API provides none
+of the content needed for general full-text search or delivery confirmation.
+
+ACP metadata and native usage can be correlated by caller-selected session
+identity. Keep ACP replay separate from live chunks. Even when the identity
+survives restore, the file incarnation can change. An invalidated cursor
+requires discarding its derived state before rescanning. See the
+[combined test](../tests/acp_observer.rs) and [real probe](real-acp.md).

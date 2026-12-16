@@ -1,0 +1,426 @@
+//! Read-only, synchronous native transcript observations.
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[cfg(feature = "transcript-agy")]
+mod agy;
+#[cfg(feature = "transcript-claude")]
+mod claude;
+#[cfg(feature = "transcript-codex")]
+mod codex;
+mod context;
+#[cfg(any(feature = "transcript-codex", feature = "transcript-claude"))]
+mod jsonl;
+pub use context::*;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Runtime {
+    #[default]
+    Codex,
+    Claude,
+    Agy,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Error {
+    Io,
+    Busy,
+    Unsupported,
+    Reset,
+    SessionMismatch,
+    InvalidSource,
+    InvalidCursor,
+    InvalidLimits,
+}
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "transcript {self:?}")
+    }
+}
+impl std::error::Error for Error {}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Diagnostic {
+    Malformed,
+    Oversized,
+    Unsupported,
+    UnsupportedProvider,
+    MissingIdentity,
+    Overflow,
+    UnknownRecord,
+    CounterReset,
+    Ambiguous,
+}
+
+#[derive(Clone, Default, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TokenUsage {
+    pub input: Option<u64>,
+    pub output: Option<u64>,
+    pub cached: Option<u64>,
+    pub creation: Option<u64>,
+    pub reasoning: Option<u64>,
+    pub total: Option<u64>,
+    pub uncached: Option<u64>,
+    pub visible: Option<u64>,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CompactionKind {
+    Full,
+    Micro,
+    Checkpoint,
+    Unknown,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Role {
+    User,
+    Assistant,
+    System,
+    Injected,
+    Summary,
+    Unknown,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Status {
+    Success,
+    Failure,
+    Interrupted,
+    Unknown,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Kind {
+    #[default]
+    Metadata,
+    SessionStarted,
+    SessionResumed,
+    TurnStarted,
+    TurnCompleted,
+    TurnInterrupted,
+    Message(Role),
+    ToolCall,
+    ToolResult,
+    Usage,
+    Snapshot,
+    Compaction(CompactionKind),
+    RuntimeError,
+    Diagnostic(Diagnostic),
+}
+#[derive(Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Event {
+    pub runtime: Runtime,
+    pub position: u64,
+    pub index: u32,
+    pub session_id: Option<String>,
+    pub native_id: Option<String>,
+    pub parent_id: Option<String>,
+    pub sidechain: bool,
+    pub turn_id: Option<String>,
+    pub request_id: Option<String>,
+    pub timestamp: Option<String>,
+    pub model: Option<String>,
+    pub window_id: Option<String>,
+    pub previous_window_id: Option<String>,
+    pub kind: Kind,
+    pub usage: Option<TokenUsage>,
+    pub cumulative: Option<TokenUsage>,
+    pub context_window: Option<u64>,
+    pub tool_name: Option<String>,
+    pub call_id: Option<String>,
+    pub status: Option<Status>,
+    pub exit_code: Option<i32>,
+    pub bytes: Option<u64>,
+    pub fingerprint: Option<[u8; 32]>,
+}
+impl std::fmt::Debug for Event {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Event")
+            .field("position", &self.position)
+            .field("index", &self.index)
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub records: usize,
+    pub bytes: usize,
+    pub record_bytes: usize,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            records: 256,
+            bytes: 16 << 20,
+            record_bytes: 8 << 20,
+        }
+    }
+}
+#[derive(Clone)]
+pub struct Source {
+    path: PathBuf,
+    runtime: Runtime,
+    expected: Option<String>,
+    key: Option<[u8; 32]>,
+}
+impl Source {
+    #[cfg(feature = "transcript-codex")]
+    pub fn codex(path: impl Into<PathBuf>) -> Self {
+        Self::new(path, Runtime::Codex)
+    }
+    #[cfg(feature = "transcript-claude")]
+    pub fn claude(path: impl Into<PathBuf>) -> Self {
+        Self::new(path, Runtime::Claude)
+    }
+    #[cfg(feature = "transcript-agy")]
+    pub fn agy_database(path: impl Into<PathBuf>) -> Self {
+        Self::new(path, Runtime::Agy)
+    }
+    fn new(path: impl Into<PathBuf>, runtime: Runtime) -> Self {
+        Self {
+            path: path.into(),
+            runtime,
+            expected: None,
+            key: None,
+        }
+    }
+    pub fn expect_session(mut self, id: impl Into<String>) -> Self {
+        self.expected = Some(id.into());
+        self
+    }
+    pub fn fingerprints(mut self, key: [u8; 32]) -> Self {
+        self.key = Some(key);
+        self
+    }
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct Cursor {
+    version: u8,
+    binding: Option<[u8; 32]>,
+    session: Option<String>,
+    #[cfg(feature = "transcript-codex")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codex: Option<codex::State>,
+    #[cfg(feature = "transcript-claude")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    claude: Option<claude::State>,
+    #[cfg(feature = "transcript-agy")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agy: Option<agy::State>,
+    #[cfg(any(feature = "transcript-codex", feature = "transcript-claude"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    jsonl: Option<jsonl::State>,
+}
+#[derive(Default)]
+pub struct Batch {
+    pub events: Vec<Event>,
+    pub next: Cursor,
+    pub more: bool,
+    pub pending: bool,
+    pub bytes_read: u64,
+}
+pub struct Transcript {
+    source: Source,
+}
+
+use sha2::{Digest, Sha256};
+use std::fs;
+
+fn fingerprint(key: Option<&[u8; 32]>, data: &[u8]) -> Option<[u8; 32]> {
+    use hmac::{Hmac, Mac};
+    let mut mac = Hmac::<Sha256>::new_from_slice(key?).ok()?;
+    mac.update(data);
+    Some(mac.finalize().into_bytes().into())
+}
+
+impl Source {
+    /// Resolve one explicitly selected UUID under a user home.
+    #[cfg(feature = "transcript-agy")]
+    pub fn agy_home(home: &std::path::Path, id: &str) -> Result<Self, Error> {
+        if !home.is_absolute()
+            || id.len() != 36
+            || !id.bytes().enumerate().all(|(i, b)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    b == b'-'
+                } else {
+                    b.is_ascii_hexdigit()
+                }
+            })
+        {
+            return Err(Error::InvalidSource);
+        }
+        let id = id.to_ascii_lowercase();
+        Ok(Self::agy_database(
+            home.join(".gemini/antigravity-cli/conversations")
+                .join(format!("{id}.db")),
+        )
+        .expect_session(id))
+    }
+
+    fn binding(&self, meta: &fs::Metadata) -> Result<[u8; 32], Error> {
+        if !meta.is_file() {
+            return Err(Error::InvalidSource);
+        }
+        let mut h = Sha256::new();
+        h.update([self.runtime as u8]);
+        h.update(self.path.as_os_str().as_encoded_bytes());
+        h.update([0]);
+        h.update([u8::from(self.key.is_some())]);
+        h.update(self.expected.as_deref().unwrap_or_default());
+        if let Some(key) = self.key {
+            h.update(key);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            h.update(meta.dev().to_le_bytes());
+            h.update(meta.ino().to_le_bytes());
+        }
+        #[cfg(not(unix))]
+        {
+            let t = meta
+                .created()
+                .map_err(|_| Error::Unsupported)?
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| Error::Unsupported)?;
+            h.update(t.as_nanos().to_le_bytes());
+        }
+        Ok(h.finalize().into())
+    }
+
+    fn check(&self) -> Result<[u8; 32], Error> {
+        self.binding(&fs::symlink_metadata(&self.path).map_err(|_| Error::Io)?)
+    }
+}
+// A feature-reduced consumer can deserialize but lose the active decoder.
+// Never substitute a fresh decoder at an already committed offset.
+fn active<T: Default>(saved: Option<T>, version: u8) -> Result<T, Error> {
+    if version == 0 {
+        Ok(T::default())
+    } else {
+        saved.ok_or(Error::InvalidCursor)
+    }
+}
+
+impl Cursor {
+    pub fn session_id(&self) -> Option<&str> {
+        self.session.as_deref()
+    }
+    fn identify(&mut self, source: &Source, event: &Event) -> Result<(), Error> {
+        if (event.runtime == Runtime::Codex || !event.sidechain)
+            && let Some(id) = event.session_id.as_ref()
+        {
+            if source.expected.as_ref().is_some_and(|s| s != id) {
+                return Err(Error::SessionMismatch);
+            }
+            if self.session.as_ref().is_some_and(|s| s != id) {
+                return Err(Error::Reset);
+            }
+            self.session.get_or_insert_with(|| id.clone());
+        }
+        if source.expected.is_some()
+            && self.session.is_none()
+            && !matches!(event.kind, Kind::Diagnostic(_) | Kind::Metadata)
+        {
+            return Err(Error::SessionMismatch);
+        }
+        Ok(())
+    }
+}
+
+impl Transcript {
+    /// Validate a regular file. No file or transaction stays open between polls.
+    pub fn open(mut source: Source) -> Result<Self, Error> {
+        if source.expected.as_ref().is_some_and(|id| {
+            id.is_empty()
+                || id.len() > 256
+                || id
+                    .chars()
+                    .any(|c: char| c.is_control() || c.is_whitespace() || matches!(c, '/' | '\\'))
+        }) {
+            return Err(Error::InvalidSource);
+        }
+        if source.path.is_relative() {
+            source.path = std::env::current_dir()
+                .map_err(|_| Error::Io)?
+                .join(&source.path);
+        }
+        source.check()?;
+        Ok(Self { source })
+    }
+
+    /// Poll once on a blocking thread. Persist next only with the corresponding observations.
+    pub fn poll(&self, cursor: &Cursor, limits: Limits) -> Result<Batch, Error> {
+        if limits.records == 0
+            || limits.records > 65536
+            || limits.record_bytes == 0
+            || limits.bytes == 0
+            || limits.bytes > 64 << 20
+            || limits.record_bytes > 32 << 20
+        {
+            return Err(Error::InvalidLimits);
+        }
+        let source = &self.source;
+        let binding = source.check()?;
+        match (cursor.version, cursor.binding) {
+            (0, None) => {}
+            (1, Some(b)) if b == binding => {}
+            (1, Some(_)) => return Err(Error::Reset),
+            _ => return Err(Error::InvalidCursor),
+        }
+        let mut batch = Batch {
+            next: if cursor.version == 0 {
+                Cursor::default()
+            } else {
+                cursor.clone()
+            },
+            ..Default::default()
+        };
+        batch.next.binding = Some(binding);
+
+        match source.runtime {
+            #[cfg(feature = "transcript-agy")]
+            Runtime::Agy => {
+                let mut state = active(batch.next.agy.take(), cursor.version)?;
+                agy::poll(source, &mut state, limits, &mut batch)?;
+                batch.next.agy = Some(state);
+                for event in &batch.events {
+                    batch.next.identify(source, event)?
+                }
+            }
+            #[cfg(any(feature = "transcript-codex", feature = "transcript-claude"))]
+            Runtime::Claude | Runtime::Codex => jsonl::poll(source, limits, &mut batch)?,
+            #[allow(unreachable_patterns)]
+            _ => return Err(Error::Unsupported),
+        }
+        if source.check()? != binding {
+            return Err(Error::Reset);
+        }
+
+        batch.next.version = 1;
+        Ok(batch)
+    }
+
+    /// Scan the available history from the beginning. For tailing, keep a cursor and snapshot.
+    pub fn context_snapshot(&self) -> Result<ContextSnapshot, Error> {
+        let mut cursor = Cursor::default();
+        let mut snapshot = ContextSnapshot::default();
+        loop {
+            let batch = self.poll(&cursor, Limits::default())?;
+            for event in &batch.events {
+                snapshot.observe(event);
+            }
+            snapshot.pending = batch.pending;
+            cursor = batch.next;
+            if !batch.more {
+                return Ok(snapshot);
+            }
+        }
+    }
+}

@@ -1,10 +1,10 @@
 [package]
 name = "agentamer"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
-description = "A Rust library for hosting, supervising and interacting with native AI coding agents."
+description = "A Rust library for hosting, controlling and observing AI coding agents through native runtimes and ACP."
 repository = "https://github.com/oops-rs/agentamer"
 documentation = "https://docs.rs/agentamer"
 readme = "README.md"
@@ -14,21 +14,28 @@ categories = ["command-line-interface", "development-tools", "os"]
 [features]
 default = ["runtime"]
 process = ["dep:serde", "dep:libc"]
-pty = ["process", "dep:anyhow", "dep:tokio", "dep:pty-process", "dep:rustix"]
+pty = ["tokio/net", "rustix?/termios", "rustix?/time", "process", "dep:anyhow", "dep:tokio", "dep:pty-process", "dep:rustix"]
 terminal = ["pty", "dep:vt100", "dep:unicode-width", "dep:tracing"]
 codex = ["pty", "dep:serde_json", "dep:sha2", "dep:thiserror", "dep:toml", "dep:tracing"]
 claude = ["pty", "dep:serde_json", "dep:sha2"]
 agy = ["pty", "dep:serde_json"]
 runtime = ["process", "pty", "terminal", "codex", "claude", "agy"]
 test-support = ["runtime"]
+acp = ["dep:anyhow", "dep:serde", "dep:serde_json", "dep:tokio", "dep:rustix"]
+acp-test-support = ["acp", "tokio/io-std"]
+transcript-codex = ["dep:hmac", "serde_json?/raw_value", "dep:serde", "dep:serde_json", "dep:sha2", "dep:libc"]
+transcript-claude = ["dep:hmac", "dep:serde", "dep:serde_json", "dep:sha2", "dep:libc"]
+transcript-agy = ["dep:hmac", "dep:serde", "dep:sha2", "dep:rusqlite"]
 
 [dependencies]
+hmac = { version = "0.12", optional = true }
+rusqlite = { version = "0.39", optional = true, features = ["bundled", "limits"] }
 anyhow = { version = "1", optional = true }
 sha2 = { version = "0.10", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 thiserror = { version = "2", optional = true }
-tokio = { version = "1", default-features = false, features = ["rt", "macros", "process", "net", "sync", "time", "io-util"], optional = true }
+tokio = { version = "1", default-features = false, features = ["rt", "macros", "process", "sync", "time", "io-util"], optional = true }
 toml = { version = "0.8", optional = true }
 tracing = { version = "0.1", optional = true }
 unicode-width = { version = "0.2", optional = true }
@@ -37,7 +44,7 @@ vt100 = { version = "0.18.1", optional = true }
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
 pty-process = { version = "0.5.4", features = ["async"], optional = true }
-rustix = { version = "1.1.6", features = ["fs", "process", "termios", "time"], optional = true }
+rustix = { version = "1.1.6", features = ["fs", "process"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -68,7 +75,7 @@ unwrap_used = "warn"
 
 [package.metadata.docs.rs]
 all-features = false
-features = ["runtime"]
+features = ["runtime", "acp", "transcript-codex", "transcript-claude", "transcript-agy"]
 rustdoc-args = ["--cfg", "docsrs"]
 
 [profile.release]
@@ -84,3 +91,19 @@ required-features = ["pty"]
 [[example]]
 name = "harness_config"
 required-features = ["claude", "agy", "codex"]
+
+[[example]]
+name = "acp_session"
+required-features = ["acp-test-support"]
+
+[[example]]
+name = "transcript_bench"
+required-features = ["transcript-codex", "transcript-claude", "transcript-agy"]
+
+[[example]]
+name = "observe"
+required-features = ["transcript-codex", "transcript-claude", "transcript-agy"]
+
+[[example]]
+name = "acp_workspace"
+required-features = ["acp-test-support"]

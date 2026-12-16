@@ -19,6 +19,9 @@ mkdir -p "$tmp/consumer/src" "$tmp/consumer/tests"
 cd "$tmp/consumer"
 cp "$lib/Cargo.lock" .
 cp "$lib/tests/standalone.rs" tests/
+cp "$lib/tests/"{acp_host.rs,acp_lifecycle.rs,acp_observer.rs,acp_scripted.rs,codex_transcript.rs,claude_transcript.rs,agy_transcript.rs,agy_schema.sql} tests/
+mkdir -p examples
+cp "$lib/examples/acp_session.rs" examples/
 cp "$lib/examples/pty_session.rs" src/main.rs
 cat >Cargo.toml <<TOML
 [workspace]
@@ -31,6 +34,12 @@ edition = "2024"
 [features]
 default = ["runtime"]
 process = ["agentamer/process"]
+acp = ["agentamer/acp", "dep:tokio"]
+acp-test-support = ["acp", "agentamer/acp-test-support", "dep:anyhow"]
+transcript-codex = ["agentamer/transcript-codex"]
+transcript-claude = ["agentamer/transcript-claude"]
+transcript-agy = ["agentamer/transcript-agy", "dep:rusqlite"]
+readers = ["transcript-codex", "transcript-claude", "transcript-agy"]
 runtime = ["process", "agentamer/runtime", "dep:anyhow", "dep:tokio"]
 
 [dependencies]
@@ -38,8 +47,16 @@ agentamer = { path = "../agentamer-$ver", default-features = false }
 anyhow = { version = "1", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"], optional = true }
 
+rusqlite = { version = "0.39", features = ["bundled"], optional = true }
+
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 tempfile = "3"
+serde_json = "1"
+
+[[example]]
+name = "acp_session"
+required-features = ["acp-test-support"]
 
 [[bin]]
 name = "consumer"
@@ -87,12 +104,50 @@ if ! "$py_bin" -c 'import sys' >/dev/null 2>&1; then
     py_bin=python
 fi
 AGENTAMER_VER="$ver" "$py_bin" - <<'PY'
-import json, os
+import json, os, re, subprocess
 from pathlib import Path
 
 ver = os.environ["AGENTAMER_VER"]
 metadata = json.loads(Path("metadata.json").read_text(encoding="utf-8"))
 root = Path.cwd().resolve()
+archive = root.parent / f"agentamer-{ver}"
+for rel in ["README.md", "LICENSE", "CHANGELOG.md", "docs/acp.md", "docs/transcripts.md",
+            "src/acp.rs", "src/transcript.rs", "examples/observe.rs", "examples/acp_session.rs"]:
+    if not (archive / rel).is_file():
+        raise SystemExit(f"Missing from package: {rel}")
+for file in archive.rglob("*"):
+    if file.is_file() and (file.suffix in {".db", ".jsonl", ".sqlite", ".pem", ".key"} or
+                           file.name.endswith(("-wal", "-shm")) or file.name == ".env"):
+        raise SystemExit("Unexpected runtime artifact")
+for page in [archive / "README.md", *(archive / "docs").glob("*.md")]:
+    for link in re.findall(r"\]\(([^)#]+)", page.read_text(encoding="utf-8")):
+        if "://" not in link and not (page.parent / link).is_file():
+            raise SystemExit(f"Missing package link from {page.name}: {link}")
+# Check active normal edges, unaffected by the consumer's test dependencies.
+for feature in ["runtime", "acp", "transcript-codex", "transcript-claude", "transcript-agy", "acp,readers"]:
+    tree = subprocess.check_output([
+        "cargo", "tree", "--locked", "--no-default-features", "--features", feature,
+        "-e", "normal", "--prefix", "none", "--format", "{p} {f}"
+    ], text=True).splitlines()
+    names = {line.split()[0] for line in tree}
+    flags = next(line.split()[-1].split(",") for line in tree if line.startswith("agentamer "))
+    forbidden = {"test-support", "acp-test-support"}
+    if feature == "runtime":
+        forbidden.update(["acp", "transcript-agy", "transcript-codex", "transcript-claude"])
+    if forbidden.intersection(flags):
+        raise SystemExit(f"Unexpected Agentamer features under {feature}")
+    if feature != "runtime" and {"pty-process", "vt100"}.intersection(names):
+        raise SystemExit(f"Unexpected PTY dependencies under {feature}")
+    if feature.startswith("transcript-") and "tokio" in names:
+        raise SystemExit(f"Unexpected Tokio dependency under {feature}")
+    if ("libsqlite3-sys" in names) != (feature in {"transcript-agy", "acp,readers"}):
+        raise SystemExit(f"Unexpected SQLite selection under {feature}")
+library, = (pkg for pkg in metadata["packages"] if pkg["name"] == "agentamer")
+if library["features"].get("default") != ["runtime"]:
+    raise SystemExit("Unexpected default features")
+sqlite = [pkg["version"] for pkg in metadata["packages"] if pkg["name"] == "libsqlite3-sys"]
+if len(sqlite) != 1:
+    raise SystemExit("Expected one native SQLite linkage")
 allowed = {(root / "Cargo.toml").resolve(), (root.parent / f"agentamer-{ver}" / "Cargo.toml").resolve()}
 for package in metadata["packages"]:
     if package["name"].lower().startswith("senate") or (
@@ -101,7 +156,16 @@ for package in metadata["packages"]:
         raise SystemExit(f"Unexpected workspace dependency {package['name']}")
 PY
 cargo test --locked --no-default-features
+cargo test --locked --no-default-features --features transcript-codex --test codex_transcript
+cargo test --locked --no-default-features --features transcript-claude --test claude_transcript
+cargo test --locked --no-default-features --features transcript-agy --test agy_transcript
+for combination in readers acp,readers runtime,acp,readers; do
+    cargo test --locked --no-default-features --features "$combination" --tests
+done
 cargo test --locked --no-default-features --features process
+cargo test --locked --no-default-features --features acp --test acp_lifecycle --test acp_host
+cargo test --locked --no-default-features --features acp-test-support --test acp_scripted
+cargo run --locked --no-default-features --features acp-test-support --example acp_session
 cargo test --locked --test standalone
 cargo build --locked --release --bin consumer
 bin=target/release/consumer

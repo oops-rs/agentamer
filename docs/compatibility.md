@@ -1,6 +1,6 @@
 # Compatibility
 
-Agentamer 0.1.x uses Rust 2024 and has an MSRV of 1.95. The locked graph
+Agentamer 0.2.0 uses Rust 2024 and has an MSRV of 1.95. The locked graph
 is checked with Rust 1.95.0. Use a Tokio runtime with I/O and time enabled
 for PTY sessions and async harness operations.
 
@@ -15,7 +15,7 @@ for PTY sessions and async harness operations.
 Other Unix systems may support PTYs without process generations. Child
 enumeration reports `Unsupported` on targets without an implementation.
 OS snapshots are transient. PID and start-time resolution depend on the OS.
-The CI targets are Ubuntu 22.04, macOS 15 and Windows Server 2022.
+The CI targets are Ubuntu 22.04, macos-latest and Windows Server 2022.
 
 ## Harness capability checks
 
@@ -42,3 +42,27 @@ Conversation paths are metadata only. No database schema is assumed.
 The portable suite does not certify any installed Claude or agy version.
 An executable can read or update its normal profile unless the caller scopes
 its environment and verifies how that particular runtime resolves settings.
+
+## Agent Client Protocol
+
+The [ACP v1 matrix](acp.md) is independent of the native harness features.
+The [real agent probe](real-acp.md) covers agy 1.5.31 on macOS with a local
+synthetic provider. Other ACP agents and Windows and Linux execution need
+separate acceptance. Windows workspace writes are disabled. See the
+[service limitations](acp-services.md).
+
+## Optional transcript readers
+
+Private formats can change independently of the harness control APIs.
+See [Codex](codex-format.md), [Claude](claude-format.md), [agy](agy-format.md)
+and [installed binary probes](real-transcripts.md). The agy harness itself
+continues to provide paths without opening SQLite.
+
+## Upgrading from 0.1.1
+
+The [registry comparison](rc-compatibility.md) covers active normal feature
+graphs, native source and external consumer behavior against published
+0.1.1. See [real compaction](compaction.md) and [release gates](release-review.md).
+The protocols use independent features. No umbrella flag silently adds
+SQLite to a JSONL consumer. One application can enable acp and a single
+transcript reader without selecting runtime.
