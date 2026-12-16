@@ -20,6 +20,11 @@
   extra read of the verified agy predecessor on append. See the
   [0.3 compatibility guide](docs/compat-030.md).
 
+- Accelerated forward and reverse JSONL scans with memchr and scoped
+  hardware SHA-256 dispatch to the agy reader on little-endian AArch64
+  macOS and Linux. Digest formats and validation windows are unchanged.
+  See [performance and build costs](docs/transcript-acceleration.md).
+
 ## 0.2.0
 
 - Added the optional terminal-free ACP v1 client, strict session restoration,

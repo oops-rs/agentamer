@@ -13,7 +13,7 @@ with the same bounds. Reader internals changed, including JSONL scanning
 and native decoding. No existing public item removal, signature change or
 metadata cursor field change was found in the source diff.
 
-The new empty feature `transcript-content` needs a reader to expose the
+The new dependency-free feature `transcript-content` needs a reader to expose the
 transcript module. It adds `Transcript::content()`, `ContentReader` with
 `poll`, `latest` and `before`, plus `ContentCursor`, `ContentPage`,
 `ContentRecord`, `ContentOrigin` and `Block`. Prefer explicit imports if
@@ -65,3 +65,15 @@ check the effect of toggling content without runtime or host dependencies.
 This samples API and wire compatibility on the host target. It does not
 build Senate, test live sessions, validate every persisted state or check
 other platforms.
+
+
+## Acceleration follow-up
+
+The [six-build comparison](transcript-acceleration.md) records the
+target-specific SHA dependency delta and the Windows resolver control.
+The external host still requires exact equality of metadata results.
+For normal and build dependencies the checker compares package and
+enabled feature sets, allowing the six reviewed pure-Rust packages and
+typenum feature on matching agy targets. JSONL now names the existing
+memchr package directly. Use [cross-build parity](simd-parity.md) to
+verify cursor exchange with the original 0.3.0 candidate.

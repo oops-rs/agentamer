@@ -5,6 +5,9 @@ runtime. The manifest uses 0.3.0 for packaging tests. It makes no claim
 that a 0.3.0 registry release exists. The historical 0.2 review, CI
 results and real harness probes describe that version only.
 
+See [reader acceleration](transcript-acceleration.md) for the subsequent
+SIMD and hardware SHA compatibility gates.
+
 ## Compatibility gates
 
 | Configuration | What to check |
