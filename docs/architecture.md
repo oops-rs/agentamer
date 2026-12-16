@@ -147,3 +147,23 @@ The three independent feature gates share a synchronous event and statistics
 layer. SQLite is isolated to agy. Contrast full scans with bounded polling
 in the [benchmarks](transcript-benchmarks.md) and [consumer builds](transcript-sizes.md).
 The [migration guide](senate-migration.md) keeps application policy outside the crate.
+
+## Metadata and future content access
+
+JSONL and database readers feed ordered, metadata-only events. The native
+decoders already visit text, tool arguments and output slices transiently
+for byte accounting. A future opt-in projection can consume these values
+while the decoder owns the record, after identity and access checks. Reuse
+the cursor and ordering logic. Keep content outside cursor, aggregate,
+diagnostic and ordinary debug representations. The current concatenation
+of message blocks loses boundaries, tool wrappers can obscure structured
+diffs and agy skips unneeded fields. Capture any authorized structured
+selection before those reductions. Such a projection requires new privacy,
+retention, resource and compatibility tests. This candidate provides none
+of the content needed for general full-text search or delivery confirmation.
+
+ACP metadata and native usage can be correlated by caller-selected session
+identity. Keep ACP replay separate from live chunks. Even when the identity
+survives restore, the file incarnation can change. An invalidated cursor
+requires discarding its derived state before rescanning. See the
+[combined test](../tests/acp_observer.rs) and [real probe](real-acp.md).

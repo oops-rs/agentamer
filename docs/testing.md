@@ -103,12 +103,12 @@ Separate probes cover [real agy](real-acp.md), [reference parity](acp-migration.
 [launch and transport behavior](acp-transport.md), [performance](acp-perf.md)
 and [build costs](acp-sizes.md).
 
-To exercise ACP alongside a separate transcript checkout without changing
-either tree, run `python3 scripts/test-acp-observer.py /path/to/reader-checkout`.
-The temporary crate combines the two feature sets and checks that reported
-occupancy, last request input and compaction counts stay independent.
-The [agy fixture](real-acp.md) can also verify the same native session
-through a separate read-only process after shutdown.
+Run `bash scripts/check-features.sh` for ACP with each reader, all readers,
+default runtime combinations, the preserve_order regression, the restored
+occupancy test and scoped authorization example. The [agy fixture](real-acp.md)
+also verifies the same native conversation through live ACP and SQLite.
+Run `python3 scripts/compaction.py` for [real compaction](compaction.md).
+The [release checklist](release-review.md) links the remaining comparisons.
 
 ## Transcript gates
 
@@ -118,3 +118,7 @@ and repeat for each feature alone. For an explicitly authorized synthetic file r
 or substitute claude or agy. See [runtime tests](real-transcripts.md),
 [differential fixtures](senate-migration.md), [benchmarks](transcript-benchmarks.md)
 and [dependency checks](transcript-sizes.md).
+
+For integrated measurements and the full publication sequence see
+[release review](release-review.md), [resource ablation](rc-perf.md) and
+[registry compatibility](rc-compatibility.md).

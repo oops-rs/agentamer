@@ -68,9 +68,12 @@ by all dependents.
 | `runtime` (default) | All six native hosting features |
 | `acp` | Async ACP v1, optional host services, explicit session restoration |
 | `acp-test-support` | ACP plus a scripted agent for tests |
+| `transcript-codex` | Synchronous Codex rollout JSONL |
+| `transcript-claude` | Synchronous Claude Code JSONL |
+| `transcript-agy` | Read-only SQLite and bounded Protobuf |
 | `test-support` | `runtime` plus launch inspection and a test writer |
 
-Keep `test-support` out of production graphs. It exposes launch arguments
+Keep `test-support` and `acp-test-support` out of production graphs. It exposes launch arguments
 and environment values. `harness::Scheme` and `terminal::emulation::Scheme`
 refer to the same type when both are enabled.
 
@@ -194,6 +197,14 @@ consumer test.
 ## 13. License
 
 [MIT](LICENSE) © 2026 Wendell Wang.
+
+## Host authorization
+
+ACP starts with no host services and a cleared child environment.
+Enable only the needed capabilities and supply a separate async decision
+for each operation. [Interactive writes](examples/acp_workspace.rs) use
+the default Ask policy. [The session example](examples/acp_session.rs)
+covers stdio, permissions, cancellation and strict resume.
 
 ## Read-only native transcripts
 

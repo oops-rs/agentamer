@@ -123,3 +123,26 @@ outputs. No path canonicalization or file reads are performed. Identical
 arguments can refer to different files after a workspace change. Rotate
 keys to avoid cross-session correlation. Repetition alone says nothing
 about the necessity or quality of a read.
+
+## Reading cache and capacity
+
+For Claude, obtain `snapshot.last_request` and inspect cached, creation
+and uncached separately. The input field includes all three when known.
+`snapshot.cache_ratio()` returns None for unknown or zero input. For agy,
+inspect Checkpoint separately from Full and Micro. A completed native
+checkpoint is boundary evidence. It does not prove a specific replacement
+strategy or a successful handoff. [Real compactions](compaction.md) show
+why observed requests can differ from provider traffic.
+
+For ACP use `AcpMetadata::Usage { size, used }` and compute remaining
+capacity with `size.checked_sub(used)`. Missing updates leave occupancy
+unknown. Never add occupancy to a transcript's recorded totals. The
+[combined example test](../tests/acp_observer.rs) binds replay and native
+usage to the same ID and verifies an idle poll. A caller tracking multiple
+sessions must provide its own session and connection scope for ACP metadata.
+
+Cursor version 1 requires the active parser's state and JSONL offsets
+where applicable. Re-encoding through a build missing the selected reader
+can discard fields and force InvalidCursor. Validate stored state against
+a trusted source and reset after schema or fingerprint-policy changes.
+Cursor validation detects structural losses, not deliberate forgery.

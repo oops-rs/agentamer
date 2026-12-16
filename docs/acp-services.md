@@ -1,12 +1,52 @@
 # ACP host services
 
 File and terminal callbacks grant the peer access to the host. Leave them
-disabled for untrusted peers. Enabling reads lets the peer obtain file
-contents, including credentials inside the workspace. Writes and terminal
-creation additionally require `AllowAll`. An agent permission reply never
-enables a disabled service. Callback errors omit file names, terminal
+disabled for untrusted peers. Approving a read can expose credentials
+inside the workspace. An agent permission reply never enables a service. Callback errors omit file names, terminal
 arguments, environment values and file contents. Successful replies are
 sensitive.
+
+## Independent decisions
+
+1. Policy determines replies to agent permission requests. A custom
+   decider replaces the built-in table. Prompt origin confers no authority.
+2. The read_files, write_files and terminal flags request capabilities.
+   The client advertises only requested, implemented capabilities with
+   an installed authorizer. All flags default to false.
+3. Config::authorize_host installs an async decision function. The host
+   must approve each read, write or terminal creation individually.
+   Output, wait, kill and release act on existing session-local terminals.
+
+| Permission mode | No flags or no callback | Reads | Writes on Unix | Terminal creation |
+| --- | --- | --- | --- | --- |
+| Ask | Disabled | Decide each | Decide each | Decide each |
+| AutoEdits | Disabled | Decide each | Decide each | Decide each |
+| ReadOnly | Disabled | Decide each | Decide each | Decide each |
+| AllowAll | Disabled | Decide each | Decide each | Decide each |
+| Custom | Disabled | Decide each | Decide each | Decide each |
+
+Each service column assumes its own flag and an installed callback.
+For a read-only seat select ReadOnly **and** leave write_files and terminal
+disabled. The [interactive example](../examples/acp_workspace.rs) passes a
+validated write to a synthetic approval UI and keeps terminal execution off.
+
+A HostRequest carries the native session ID, process-local connection ID,
+per-connection operation ID, turn, canonical root and a copy of validated
+arguments. Treat the entire request as sensitive. A grant is consumed
+once by the original actor. Changing the callback's copy cannot redirect
+the operation. Never cache grants by tool name, displayed path or peer ID.
+
+Up to 16 decisions can be outstanding. Further requests get a protocol
+error. The decision deadline defaults to 60 seconds after validation.
+Deny, timeout or an interrupted task fails the individual request. Never
+block the executor while waiting. A callback may enqueue a command or
+forward the request with a fresh oneshot sender. Return Deny if the UI
+drops its sender. Concurrent answers can arrive out of order. The actor
+checks queued commands and peer messages before applying results. A peer
+continuously flooding the connection can delay dispatch. Turn completion,
+cancellation, disconnect and shutdown invalidate outstanding grants and
+drop their futures. Discard external prompts when their reply receiver
+closes. Cancellation cannot roll back an operation already dispatched.
 
 ## Files
 
@@ -21,7 +61,12 @@ count `limit` and preserves line endings. Zero limit gives an empty string.
 
 On Unix a pinned directory descriptor and component-relative opens with
 `O_NOFOLLOW` reject links, including dangling links. Regular files must
-have a single link. Writes can create missing parent directories. Truncation
+have a single link. Existing write targets must be readable during
+validation. A file or the nearest existing parent stays pinned until
+the decision. Execution reopens the target and compares device and inode.
+Creation uses exclusive opens and can create missing parent directories.
+An approval concerns the submitted bytes and file identity. It does not
+bind an earlier version of the file contents. Truncation
 and writing occur on the checked handle. There is no atomic publication,
 snapshot, rollback on cancellation or locking against another writer.
 Filesystem work uses the blocking pool. Once started it can outlive a
@@ -43,6 +88,14 @@ access everything its OS permissions permit, change directory, invoke a
 shell explicitly, use the network or launch children. A separate OS sandbox
 is necessary for isolation. The working directory must remain stable from
 resolution through process creation.
+
+The callback receives the canonical executable, literal arguments, canonical
+working directory, supplied environment and effective output limit. On Unix
+bare names resolve through /usr/bin and /bin, independently of peer PATH.
+The executable and directory are rechecked after approval. Modification
+time is checked on the executable. Protect the executable, its interpreter,
+workspace and parent directories from concurrent changes through spawn.
+Windows checks creation time on the target and requires a stable tree.
 
 Commands receive literal arguments, null stdin, piped stdout and stderr,
 and no PTY. The child starts with a cleared environment. Unix supplies a

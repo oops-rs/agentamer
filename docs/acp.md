@@ -27,8 +27,9 @@ Start with `Config::new(absolute_workspace)`. Supply executable and literal
 arguments to `spawn`, or use `start(reader, writer, config, child)` with
 AsyncRead and AsyncWrite halves. Passing Some transfers the child to
 Agentamer. With None the caller retains process management. The agent
-executable inherits the host environment by default. Set clear_env and
-supply only required config.env entries when isolating it. Host-created
+executable starts with a cleared environment by default. Use an absolute
+executable and supply only required config.env entries. Explicitly setting
+clear_env=false passes the parent's environment and may expose credentials. Host-created
 terminal children have a separate cleared environment.
 
 Drain events continuously. Wait for Ready before prompting. The returned
@@ -85,14 +86,19 @@ TurnEnded carries protocol outcome or an error. Closed during a turn
 leaves execution uncertain. Updates from other sessions and idle content
 are ignored. ACP v1 updates without a turn identifier cannot disambiguate
 a late same-session chunk during a later prompt. Cancel sends session/cancel
-and cancels pending decisions. Wait for the prompt response or shut down.
+and cancels pending decisions. It also releases session terminals. Wait for the prompt response or shut down.
 Events can contain private text including reasoning. Project immediately
 with event.metadata() and avoid logging or storing raw events. See the
 [permission and observation mapping](acp-permissions.md).
 
+Interactive clients can retain Ask while limiting host operations to
+authorized files. See [host decisions](acp-services.md) and
+[the scoped example](../examples/acp_workspace.rs). Leave all three
+capability flags at their defaults for a managed session with no host services.
+
 ## Limits and shutdown
 
-A connection holds 64 queued commands, 128 events with one reserved for
+A connection holds 64 queued commands (one reserved for cancellation or shutdown), 128 events with one reserved for
 closure, 64 outstanding client RPCs, 32 pending permissions, 32 concurrent
 terminal waiters and up to 256 active tools. Prompts are limited to 1 MiB.
 Merged tool snapshots are capped at 128 KiB of serialized data. Limits

@@ -57,3 +57,12 @@ Private formats can change independently of the harness control APIs.
 See [Codex](codex-format.md), [Claude](claude-format.md), [agy](agy-format.md)
 and [installed binary probes](real-transcripts.md). The agy harness itself
 continues to provide paths without opening SQLite.
+
+## Integrated release candidate
+
+The [registry comparison](rc-compatibility.md) covers active normal feature
+graphs, native source and external consumer behavior against published
+0.1.1. See [real compaction](compaction.md) and [release gates](release-review.md).
+The protocols use independent features. No umbrella flag silently adds
+SQLite to a JSONL consumer. One application can enable acp and a single
+transcript reader without selecting runtime.

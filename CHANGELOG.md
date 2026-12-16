@@ -8,6 +8,18 @@
 - Added optional metadata-only Codex, Claude Code and agy readers, bounded
   incremental cursors, context summaries and opt-in tool fingerprints.
 
+- Kept the default native runtime unchanged. ACP and each transcript
+  reader are independent opt-ins. Only the agy reader adds SQLite.
+- ACP starts with a cleared agent environment and disabled host services.
+  Reads, writes and terminal creation require individual asynchronous
+  authorization separately from tool permissions. Explicit resume policies
+  expose fallback and reject ambiguous recovery.
+- Windows workspace writes remain disabled. Terminal containment and
+  descendant cleanup depend on the platform. Transcript reconciliation
+  is bounded and native logs can omit provider requests. Applications
+  must retain delivery, history and recovery policies. See the
+  [release checklist](docs/release-review.md).
+
 ## 0.1.1
 
 - Fixed Windows process inspection and child enumeration to check `win::alive`
