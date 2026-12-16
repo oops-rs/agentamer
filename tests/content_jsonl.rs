@@ -300,3 +300,49 @@ fn claude_branch_payloads_are_not_accounting_or_diagnostics() {
     assert!(events[4].blocks.is_empty());
     assert_eq!(t.context_snapshot().unwrap().requests, 0);
 }
+
+#[test]
+fn structural_and_page_caps_bound_decoded_fragments() {
+    let mut f = NamedTempFile::new().unwrap();
+    #[cfg(feature = "transcript-claude")]
+    let row = json!({"type":"user","message":{"content":[{"type":"tool_result","content":vec![0;100_000]}]}});
+    #[cfg(not(feature = "transcript-claude"))]
+    let row = json!({"type":"response_item","payload":{"type":"message","role":"user","content":vec![0;100_000]}});
+    writeln!(f, "{row}").unwrap();
+    let t = Transcript::open(source(f.path())).unwrap();
+    let page = t.content().latest(Limits::default()).unwrap();
+    assert_eq!(page.records.len(), 1);
+    assert_eq!(
+        page.records[0].event.kind,
+        Kind::Diagnostic(Diagnostic::Oversized)
+    );
+    assert!(page.records[0].blocks.is_empty());
+}
+
+#[test]
+fn reverse_reads_large_split_records_and_exact_record_cap() {
+    let mut f = NamedTempFile::new().unwrap();
+    for width in [32768, 32000, 16382, 8231, 191053, 9] {
+        f.write_all(line(&"x".repeat(width)).as_bytes()).unwrap();
+    }
+    let t = Transcript::open(source(f.path())).unwrap();
+    let limits = Limits::default();
+    assert_eq!(
+        collect(&t.content(), limits, true),
+        collect(&t.content(), limits, false)
+    );
+    let mut empty = NamedTempFile::new().unwrap();
+    empty.write_all(&vec![b'\n'; 65536]).unwrap();
+    let t = Transcript::open(source(empty.path())).unwrap();
+    assert_eq!(
+        t.content()
+            .latest(Limits {
+                records: 65536,
+                ..limits
+            })
+            .unwrap()
+            .records
+            .len(),
+        65536
+    );
+}

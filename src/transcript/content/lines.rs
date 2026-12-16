@@ -26,6 +26,7 @@ pub(super) struct JsonState {
 
 #[derive(Default)]
 struct Identity {
+    blocks: usize,
     session: Option<String>,
     child: bool,
 }
@@ -75,6 +76,7 @@ impl Identity {
             ));
         }
         for (index, record) in out[begin..].iter_mut().enumerate() {
+            self.blocks += record.blocks.len();
             let e = &mut record.event;
             e.position = position;
             e.index = index as u32;
@@ -127,59 +129,120 @@ impl Identity {
     }
 }
 
-struct Window {
-    start: u64,
-    data: Vec<u8>,
-}
+type Edge = (u64, Cut);
 
-// Grow geometrically from the requested edge. Avoid allocating or reading
-// the entire byte budget on short pages, including idle polls.
-fn window(
-    file: &mut fs::File,
-    edge: u64,
-    length: u64,
-    reverse: bool,
+// Read from the right in fixed chunks. Decode a line in place if possible,
+// otherwise join only that line, never an entire page of large tool output.
+struct Backward<'a> {
+    identity: &'a mut Identity,
+    source: &'a Source,
     limits: Limits,
-) -> Result<Window, Error> {
-    let available = if reverse { edge } else { length - edge };
-    let max = available.min(limits.bytes as u64) as usize;
-    let mut start = edge;
-    let mut data = Vec::new();
-    let mut needed = limits.records + usize::from(reverse);
-    while data.len() < max {
-        let old = data.len();
-        let add = old.clamp(8192, 256 * 1024).min(max - old);
-        if reverse {
-            start -= add as u64;
-        }
-        file.seek(SeekFrom::Start(if reverse {
-            start
-        } else {
-            edge + old as u64
-        }))
-        .map_err(|_| Error::Io)?;
-        data.resize(old + add, 0);
-        let chunk = &mut data[old..];
-        file.read_exact(chunk).map_err(|_| Error::Reset)?;
-        if reverse {
-            chunk.reverse()
-        }
-        for byte in chunk {
-            if *byte == b'\n' {
-                needed -= 1;
-                if needed == 0 {
+    page: &'a mut ContentPage,
+}
+impl Backward<'_> {
+    fn scan(
+        &mut self,
+        file: &mut fs::File,
+        edge: u64,
+        cut: Cut,
+        tail_only: bool,
+    ) -> Result<(Option<Edge>, Edge), Error> {
+        let (mut end, mut following) = match cut {
+            Cut::Boundary => (None, edge),
+            Cut::Reverse(e) if e > edge => (Some(e), e),
+            Cut::Tail(e) if e > edge => (None, e),
+            _ => return Err(Error::InvalidCursor),
+        };
+        let floor = edge.saturating_sub(self.limits.bytes as u64);
+        let mut chunk = vec![0; self.limits.bytes.min(32768)];
+        let mut joined = Vec::new();
+        let mut right = edge;
+        let mut count = 0;
+        'read: loop {
+            let size = if right == edge {
+                8192.min(chunk.len())
+            } else {
+                chunk.len()
+            };
+            let left = floor.max(right.saturating_sub(size as u64));
+            let buf = &mut chunk[..(right - left) as usize];
+            file.seek(SeekFrom::Start(left)).map_err(|_| Error::Io)?;
+            file.read_exact(buf).map_err(|_| Error::Reset)?;
+            self.page.bytes_read += buf.len() as u64;
+            let mut high = buf.len();
+            loop {
+                let newline = buf[..high].iter().rposition(|&b| b == b'\n');
+                let low = newline.map_or(0, |i| i + 1);
+                let pos = left + low as u64;
+                let fragment = &buf[low..high];
+                if newline.is_none() && left > 0 {
+                    if let Some(stop) = end
+                        && stop <= edge
+                        && stop - pos - 1 <= self.limits.record_bytes as u64
+                    {
+                        joined.extend(fragment.iter().rev().copied());
+                    }
                     break;
                 }
+                if let Some(stop) = end {
+                    let size = stop - pos - 1;
+                    let line = if size > self.limits.record_bytes as u64 || stop > edge {
+                        None
+                    } else if joined.is_empty() {
+                        Some(fragment)
+                    } else {
+                        joined.extend(fragment.iter().rev().copied());
+                        joined.reverse();
+                        Some(joined.as_slice())
+                    };
+                    let records = &mut self.page.records;
+                    let first = records.len();
+                    self.identity
+                        .project(self.source, pos, line, size, records)?;
+                    // Each group is kept whole, including multi-block results.
+                    records[first..].reverse();
+                    joined.clear();
+                    count += 1;
+                } else {
+                    self.page.pending = pos < following;
+                    following = pos;
+                }
+                end = Some(pos);
+                if tail_only
+                    || count == self.limits.records
+                    || self.page.records.len() >= 65536
+                    || self.identity.blocks >= PAGE_BLOCKS
+                {
+                    break 'read;
+                }
+                let Some(i) = newline else { break 'read };
+                high = i;
             }
+            if left == floor {
+                break;
+            }
+            right = left;
         }
-        if needed == 0 {
-            break;
-        }
+        self.page.records.reverse();
+        let Some(start) = end else {
+            // Still within the unterminated tail. The forward cursor must
+            // locate its beginning too, so a later newline cannot lose it.
+            let tail = (floor, Cut::Tail(following));
+            self.page.pending = true;
+            return Ok((Some(tail), tail));
+        };
+        let prior = if start == 0 {
+            None
+        } else if count == 0 && !self.page.pending {
+            if start - floor <= self.limits.record_bytes as u64 + 1 {
+                return Err(Error::InvalidLimits);
+            }
+            Some((floor, Cut::Reverse(start)))
+        } else {
+            Some((start, Cut::Boundary))
+        };
+        Ok((prior, (following, Cut::Boundary)))
     }
-    if reverse {
-        data.reverse()
-    }
-    Ok(Window { data, start })
 }
 
 // Only the first complete header can establish inherited thread identity
@@ -194,28 +257,23 @@ fn header(
     if source.runtime != Runtime::Codex {
         return Ok(0);
     }
-    let bytes = limits.bytes.min(limits.record_bytes.saturating_add(1));
-    let first = window(
+    let first = jsonl::scan(
         file,
+        meta,
         0,
-        meta.len(),
-        false,
+        None,
         Limits {
             records: 1,
-            bytes,
+            bytes: limits.bytes.min(limits.record_bytes + 1),
             ..limits
         },
+        |pos, size, line| {
+            identity.project(source, pos, line, size, &mut Vec::new())?;
+            Ok(false)
+        },
     )?;
-    if let Some(end) = first.data.iter().position(|b| *b == b'\n') {
-        identity.project(
-            source,
-            0,
-            Some(&first.data[..end]),
-            end as u64,
-            &mut Vec::new(),
-        )?;
-    }
-    Ok(first.data.len() as u64)
+    identity.blocks = 0;
+    Ok(first.bytes_read)
 }
 
 pub(super) fn json_page(
@@ -253,84 +311,17 @@ pub(super) fn json_page(
     };
     let locating = matches!(cut, Cut::Tail(_));
     let backwards = reverse || locating;
-    let mut prior = None;
-    let mut following = None;
-    if backwards {
-        let input = window(&mut file, edge, len, backwards, limits)?;
-        page.bytes_read += input.data.len() as u64;
-        let start = input.start;
-        let data = &input.data[..];
-        let (mut end, mut complete) = match cut {
-            Cut::Boundary => (edge, false),
-            Cut::Reverse(e) if e > edge && e <= len => (e, true),
-            Cut::Tail(e) if e > edge && e <= len => (e, false),
-            _ => return Err(Error::InvalidCursor),
-        };
-        let mut ranges = Vec::new();
-        // Enumerate newest first; project oldest first to preserve block order.
-        let splits = data
-            .iter()
-            .enumerate()
-            .rev()
-            .filter(|(_, b)| **b == b'\n')
-            .map(|(i, _)| start + i as u64 + 1)
-            .chain((start == 0).then_some(0));
-        for pos in splits {
-            if !complete {
-                if pos < end {
-                    page.pending = true
-                }
-                end = pos;
-                complete = true;
-                following = Some((pos, Cut::Boundary));
-                if !reverse {
-                    break;
-                }
-                continue;
-            }
-            ranges.push((pos, end));
-            end = pos;
-            if ranges.len() == limits.records {
-                break;
-            }
+    let (prior, (offset, next_cut)) = if backwards {
+        if matches!(cut,Cut::Tail(e)|Cut::Reverse(e) if e>len) {
+            return Err(Error::InvalidCursor);
         }
-        if !complete {
-            // No newline in this bounded window. Either edge can be
-            // continued without keeping the incomplete bytes in the cursor.
-            let tail = (start, Cut::Tail(end));
-            following = Some(tail);
-            prior = Some(tail);
-            page.pending = true;
-        } else {
-            if ranges.is_empty() && end > 0 && reverse && !page.pending {
-                if end - start <= limits.record_bytes as u64 + 1 {
-                    return Err(Error::InvalidLimits);
-                }
-                prior = Some((start, Cut::Reverse(end)));
-            }
-            for (pos, stop) in ranges.into_iter().rev() {
-                let size = stop - pos - 1;
-                let line = if size > limits.record_bytes as u64 || stop > edge {
-                    None
-                } else {
-                    Some(&data[(pos - start) as usize..(stop - start - 1) as usize])
-                };
-                identity.project(source, pos, line, size, &mut page.records)?;
-                if page.records.len() >= 65536 {
-                    // Hard cap on expanded blocks. Do not commit a partial page.
-                    return Err(Error::InvalidLimits);
-                }
-            }
-            if prior.is_none() && end > 0 {
-                prior = Some((end, Cut::Boundary))
-            }
-            if following.is_none() {
-                let Cut::Reverse(e) = cut else {
-                    return Err(Error::InvalidCursor);
-                };
-                following = Some((e, Cut::Boundary));
-            }
+        Backward {
+            identity: &mut identity,
+            source,
+            limits,
+            page: &mut page,
         }
+        .scan(&mut file, edge, cut, !reverse)?
     } else {
         let skipping = match cut {
             Cut::Boundary => None,
@@ -338,9 +329,7 @@ pub(super) fn json_page(
             _ => return Err(Error::InvalidCursor),
         };
         let first = skipping.unwrap_or(edge);
-        if first > 0 {
-            prior = Some((first, Cut::Boundary));
-        }
+        let prior = (first > 0).then_some((first, Cut::Boundary));
         let progress = jsonl::scan(
             &mut file,
             &meta,
@@ -349,18 +338,20 @@ pub(super) fn json_page(
             limits,
             |pos, size, payload| {
                 identity.project(source, pos, payload, size, &mut page.records)?;
-                Ok(page.records.len() < 65536)
+                Ok(page.records.len() < 65536 && identity.blocks < PAGE_BLOCKS)
             },
         )?;
         page.more = progress.more;
         page.pending = progress.pending;
         page.bytes_read += progress.bytes_read;
-        following = Some((
-            progress.offset,
-            progress.skipping.map_or(Cut::Boundary, Cut::Forward),
-        ));
-    }
-    let (offset, next_cut) = following.ok_or(Error::InvalidCursor)?;
+        (
+            prior,
+            (
+                progress.offset,
+                progress.skipping.map_or(Cut::Boundary, Cut::Forward),
+            ),
+        )
+    };
     if backwards {
         page.more =
             !reverse || (matches!(next_cut, Cut::Boundary) && !page.pending && offset < len);

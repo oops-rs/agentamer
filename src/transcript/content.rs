@@ -1,6 +1,37 @@
 //! Explicit, non-serializable projection of sensitive native transcript data.
 use super::*;
 
+// A small serialized array can otherwise expand into many large enum values.
+// End a page after a whole physical record, never halfway through a tool pair.
+pub(super) const PAGE_BLOCKS: usize = 16384;
+
+#[cfg(any(feature = "transcript-codex", feature = "transcript-claude"))]
+pub(super) fn check_projection(value: &serde_json::Value) -> Result<(), Diagnostic> {
+    fn check(v: &serde_json::Value, remaining: &mut usize) -> Result<(), Diagnostic> {
+        match v {
+            serde_json::Value::Array(a) => {
+                *remaining = remaining
+                    .checked_sub(a.len())
+                    .ok_or(Diagnostic::Oversized)?;
+                for item in a {
+                    check(item, remaining)?;
+                }
+            }
+            serde_json::Value::Object(obj) => {
+                *remaining = remaining
+                    .checked_sub(obj.len())
+                    .ok_or(Diagnostic::Oversized)?;
+                for item in obj.values() {
+                    check(item, remaining)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    check(value, &mut 4096)
+}
+
 /// Ordered fragments. Never dereference a reference on the reader's behalf.
 #[derive(PartialEq, Eq)]
 #[non_exhaustive]

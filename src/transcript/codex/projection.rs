@@ -23,6 +23,7 @@ pub(super) fn project(
         }
         Decoded::Payload(k, p) => (k, p),
     };
+    crate::transcript::content::check_projection(&p)?;
     base.parent_id = text(&p["parent_id"]).or_else(|| text(&p["parent_item_id"]));
     base.native_id = text(&p["id"])
         .or_else(|| text(&p["item_id"]))

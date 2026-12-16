@@ -202,6 +202,7 @@ pub(super) fn project(
     out: &mut Vec<ContentRecord>,
 ) -> Result<(), Diagnostic> {
     let record = decode(line, &mut base)?;
+    super::content::check_projection(&record)?;
     let begin = out.len();
     projection::emit(&record, base, out)?;
     for projected in &mut out[begin..] {
