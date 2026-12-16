@@ -45,7 +45,7 @@ def compare(builds, path, mode, limit, cursors=(None, None)):
     outputs = [subprocess.check_output([exe, path.stem, path, mode, str(limit)],
                                       input=b"" if c is None else wire(c))
                for exe, c in zip(builds, reversed(cursors))]
-    assert outputs[0] == outputs[1], (path, mode, limit, cursors)
+    assert outputs[0] == outputs[1], (path.stem, mode, limit)
     return [json.loads(buf) for buf in outputs]
 
 
@@ -63,7 +63,7 @@ def walk(builds, path, mode, limit, marks=None):
     rows = []
     for _ in range(100):
         pages = compare(builds, path, mode, limit, cursors)
-        assert isinstance(pages[0], list), pages[0]
+        assert isinstance(pages[0], list)
         nxt, earlier, more, pending, _, batch = pages[0]
         for cursor in (nxt, earlier):
             if cursor is None:
@@ -121,7 +121,7 @@ def lines(builds, path):
             rows, _, pending = walk(builds, path, mode, limit)
             assert not pending
             events = rows if mode == "meta" else [r[0] for r in rows]
-            assert [e[0] for e in events] == list(expected), (mode, events)
+            assert [e[0] for e in events] == list(expected), mode
             for event, text in zip(events, expected.values()):
                 if path.stem == "codex" and mode == "meta":
                     assert bytes(event[3]) == hmac.digest(b"*" * 32, text.encode(), "sha256")
@@ -167,7 +167,7 @@ def agy(builds, path):
     saved = {}
     for mode in ("meta", "forward", "reverse"):
         rows, cursors, _ = walk(builds, path, mode, 2, marks)
-        assert len(rows) == len(marks) + 2 * (mode == "meta"), (mode, len(rows), rows[:2])
+        assert len(rows) == len(marks) + 2 * (mode == "meta"), (mode, len(rows))
         if mode == "meta":
             state = cursors[0]["agy"]
             assert bytes(state["recent"][0][0]) == hashlib.sha256(request).digest()[:16]

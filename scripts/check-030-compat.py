@@ -74,10 +74,32 @@ default = {json.dumps(["addon"] if extra else [])}
     assert ("transcript-content" in features) == (mode == "unified")
     print(graph[0], flush=True)
     output = cargo("run", "--locked", "--quiet", "--", mode)
-    return features - {"transcript-content"}, graph[1:], output
+    # Direct memchr changes the traversal depth of serde_json's existing
+    # dependency. Compare all resolved package/version and feature sets.
+    packages = {line.lstrip("0123456789").removesuffix(" (*)") for line in graph[1:]}
+    return features - {"transcript-content"}, packages, output
 
 
-def isolated_graphs(package):
+def compare_packages(baseline, current, arm_sha):
+    # No changes outside the scoped AArch64 dependency and its RustCrypto
+    # stack. Check the extra edges explicitly, including typenum unification.
+    expected = baseline.copy()
+    if arm_sha:
+        additions = {
+            "sha2 v0.11.": "", "cpufeatures v0.3.": "", "digest v0.11.": "block-api,default",
+            "block-buffer v0.12.": "", "crypto-common v0.2.": "", "hybrid-array v0.4.": "",
+        }
+        for prefix, features in additions.items():
+            entry, = [p for p in current if p.startswith(prefix)]
+            assert entry.split("|")[1] == features, entry
+            expected.add(entry)
+        typenum, = [p for p in baseline if p.startswith("typenum v")]
+        expected.remove(typenum)
+        expected.add(typenum.split("|")[0] + "|const-generics")
+    assert current == expected, current ^ expected
+
+
+def isolated_graphs(package, arm_sha):
     # No host SQLite or runtime edges to mask an accidental new dependency.
     for reader in READERS:
         for content in [False, True]:
@@ -97,6 +119,9 @@ features = {json.dumps(features)}
                          "-f", "{p}|{f}").splitlines()
             assert set(rows[1].split("|")[1].split(",")) == set(features)
             assert any("libsqlite3-sys v" in r for r in rows) == (reader == "transcript-agy")
+            assert not any("sha2-asm v" in r for r in rows), reader
+            assert any("sha2 v0.11." in r for r in rows) == (arm_sha and reader == "transcript-agy")
+            assert any(r.startswith("2memchr v") for r in rows) == (reader != "transcript-agy")
             if content:
                 assert rows[2:] == previous, reader
             else:
@@ -129,13 +154,17 @@ def main():
         shutil.copy(package / "tests/agy_schema.sql", host / "src")
         with chdir(host):
             os.environ["CARGO_TARGET_DIR"] = str(root / "target")
+            cfg = set(subprocess.check_output(["rustc", "--print", "cfg"], text=True).splitlines())
+            arm_sha = ('target_arch="aarch64"' in cfg and 'target_endian="little"' in cfg
+                       and bool({'target_os="macos"', 'target_os="linux"'} & cfg))
             baseline = probe("baseline", package)
             for mode in ["off", "unified"]:
                 current = probe(mode, package)
-                assert current[:2] == baseline[:2], f"{mode}: dependency graph changed"
+                assert current[0] == baseline[0], f"{mode}: agentamer features changed"
+                compare_packages(baseline[1], current[1], arm_sha)
                 assert current[2] == baseline[2], f"{mode}: consumer output changed"
-            isolated_graphs(package)
-            print("PASS: native, ACP, cursor restart, metadata and dependency parity")
+            isolated_graphs(package, arm_sha)
+            print("PASS: native, ACP, cursor restart, metadata and expected dependency sets")
 
 
 if __name__ == "__main__":

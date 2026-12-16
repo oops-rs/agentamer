@@ -174,3 +174,58 @@ fn append_reads_each_tail_row_once_and_keeps_both_anchors() {
         ));
     }
 }
+
+#[test]
+fn agy_cursor_hashes_match_sha256_padding_vectors() {
+    let (_dir, db, t) = fixture();
+    // Independent hashlib.sha256 over five little-endian i64 values and
+    // the payload. Keep the first 16 bytes, exactly as in 0.2 cursors.
+    let vectors: [(usize, [u8; 16]); 6] = [
+        (
+            15,
+            [
+                233, 65, 129, 50, 111, 207, 206, 242, 182, 174, 122, 118, 241, 179, 103, 201,
+            ],
+        ),
+        (
+            16,
+            [
+                201, 97, 192, 216, 144, 99, 61, 239, 141, 213, 172, 127, 92, 224, 206, 25,
+            ],
+        ),
+        (
+            23,
+            [
+                219, 30, 144, 96, 214, 157, 236, 24, 253, 79, 184, 78, 62, 113, 88, 146,
+            ],
+        ),
+        (
+            24,
+            [
+                53, 12, 93, 100, 42, 115, 204, 52, 39, 67, 94, 113, 187, 86, 122, 121,
+            ],
+        ),
+        (
+            25,
+            [
+                27, 57, 201, 33, 153, 240, 33, 173, 78, 139, 227, 147, 109, 134, 204, 184,
+            ],
+        ),
+        (
+            80,
+            [
+                171, 16, 183, 229, 167, 1, 152, 222, 162, 191, 239, 155, 31, 184, 120, 116,
+            ],
+        ),
+    ];
+    let mut cursor = Cursor::default();
+    for (idx, (size, expected)) in vectors.into_iter().enumerate() {
+        db.execute("INSERT INTO steps(idx,step_type,status,metadata,step_payload,step_format) VALUES (?,14,3,X'',zeroblob(?),0)",rusqlite::params![idx as i64,size as i64]).unwrap();
+        let batch = t.poll(&cursor, Limits::default()).unwrap();
+        let wire = serde_json::to_value(&batch.next).unwrap();
+        let last = wire["agy"]["steps"].as_array().unwrap().last().unwrap();
+        assert_eq!(last[0], idx);
+        assert_eq!(last[1], serde_json::json!(expected));
+        cursor = serde_json::from_value(wire).unwrap();
+    }
+}

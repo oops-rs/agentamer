@@ -346,3 +346,37 @@ fn reverse_reads_large_split_records_and_exact_record_cap() {
         65536
     );
 }
+
+#[test]
+fn physical_offsets_match_lf_positions_across_lanes_and_chunks() {
+    let mut file = NamedTempFile::new().unwrap();
+    let mut input = String::new();
+    let mut expected = Vec::new();
+    for alignment in [16usize, 32, 64, 8192, 32768] {
+        for delta in [-1isize, 0, 1] {
+            expected.push(input.len() as u64);
+            input.push_str(line("🦀\\n").trim_end());
+            let boundary = (input.len() + 1).next_multiple_of(alignment);
+            let lf = boundary.checked_add_signed(delta).unwrap();
+            input.extend(std::iter::repeat_n(' ', lf - input.len()));
+            input.push('\n');
+        }
+    }
+    file.write_all(input.as_bytes()).unwrap();
+    let transcript = Transcript::open(source(file.path())).unwrap();
+    let limits = Limits {
+        records: 2,
+        ..Default::default()
+    };
+    let forward = collect(&transcript.content(), limits, false);
+    assert_eq!(forward, collect(&transcript.content(), limits, true));
+    assert_eq!(
+        forward.iter().map(|r| r.event.position).collect::<Vec<_>>(),
+        expected
+    );
+    assert!(
+        forward
+            .iter()
+            .all(|r| matches!(r.blocks.as_slice(), [Block::Text(t)] if t=="🦀\\n"))
+    );
+}
