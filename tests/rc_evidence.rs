@@ -180,3 +180,30 @@ fn identical_error_text_does_not_merge_system_and_assistant_or_mask_stop() {
     );
     assert!(rows.iter().all(|r| r.event.kind == Kind::RuntimeError));
 }
+
+#[test]
+fn unknown_final_fragment_does_not_swallow_an_explicit_stop_or_leak_payload() {
+    let rows = lines(
+        &[
+            json!({"type":"assistant","uuid":"end","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"answer"},{"type":"future","value":"PRIVATE"}]}}),
+            json!({"type":"assistant","uuid":"fail","isApiErrorMessage":true,"error":"server_error","message":{"content":[{"type":"future","value":"PRIVATE"}]}}),
+        ],
+        |p| Source::claude(p),
+    );
+    let stops = rows
+        .iter()
+        .flat_map(|r| &r.blocks)
+        .filter(|b| matches!(b,Block::Stop(s) if s=="end_turn"))
+        .count();
+    assert_eq!(stops, 1);
+    assert!(rows.iter().any(|r| r.event.kind == Kind::RuntimeError
+        && r.blocks == [Block::ErrorClass("server_error".into())]));
+    assert_eq!(
+        rows.iter()
+            .filter(
+                |r| matches!(r.event.kind, Kind::Diagnostic(_)) && r.blocks == [Block::Unsupported]
+            )
+            .count(),
+        2
+    );
+}

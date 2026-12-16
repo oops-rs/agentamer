@@ -204,8 +204,16 @@ pub(super) fn emit(
             });
         }
         out.push(ContentRecord::new(base, tail));
-    } else if let Some(last) = out.last_mut() {
-        last.blocks.extend(tail);
+    } else if !tail.is_empty()
+        && let Some(last) = out.last_mut()
+    {
+        // Unsupported fragments stay diagnostic-only. Preserve the native
+        // envelope evidence under its own index instead of redacting it.
+        if matches!(last.event.kind, Kind::Diagnostic(_)) {
+            out.push(ContentRecord::new(base, tail));
+        } else {
+            last.blocks.extend(tail);
+        }
     }
     Ok(())
 }
