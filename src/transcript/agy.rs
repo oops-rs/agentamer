@@ -8,7 +8,18 @@ mod proto;
 
 use super::*;
 use rusqlite::{Connection, ErrorCode, OpenFlags, Row, Rows, config::DbConfig, limits::Limit};
+#[cfg(not(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    any(target_os = "macos", target_os = "linux")
+)))]
 use sha2::{Digest, Sha256};
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    any(target_os = "macos", target_os = "linux")
+))]
+use sha2_agy::{Digest, Sha256};
 use std::{collections::VecDeque, fs, time::Duration};
 
 #[derive(Default, Clone, Serialize, Deserialize)]

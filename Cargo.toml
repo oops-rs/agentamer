@@ -28,7 +28,7 @@ acp-test-support = ["acp", "tokio/io-std"]
 transcript-content = []
 transcript-codex = ["dep:memchr", "dep:hmac", "serde_json?/raw_value", "dep:serde", "dep:serde_json", "dep:sha2", "dep:libc"]
 transcript-claude = ["dep:memchr", "dep:hmac", "dep:serde", "dep:serde_json", "dep:sha2", "dep:libc"]
-transcript-agy = ["dep:hmac", "dep:serde", "dep:sha2", "dep:rusqlite"]
+transcript-agy = ["dep:sha2-agy", "dep:hmac", "dep:serde", "dep:sha2", "dep:rusqlite"]
 
 [dependencies]
 memchr = { version = "2", optional = true, default-features = false }
@@ -44,6 +44,11 @@ toml = { version = "0.8", optional = true }
 tracing = { version = "0.1", optional = true }
 unicode-width = { version = "0.2", optional = true }
 vt100 = { version = "0.18.1", optional = true }
+
+# Keep the accelerated digest local to agy. Enabling sha2 0.10/asm
+# can also select the unsupported Windows backend via Cargo resolver 1.
+[target.'cfg(all(target_arch = "aarch64", target_endian = "little", any(target_os = "macos", target_os = "linux")))'.dependencies]
+sha2-agy = { package = "sha2", version = "0.11.3", optional = true, default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
