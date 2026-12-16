@@ -86,3 +86,26 @@ the root, change the feature in this command as needed.
 cargo tree --locked -e normal --prefix none --no-default-features --features process \
   | awk '$1 != "agentamer" {print $1, $2}' | sort -u | wc -l
 ```
+
+## ACP
+
+Use a host without production credentials. The example starts a local copy
+of itself, uses a temporary directory and exercises in-memory strict resume.
+
+```sh
+cargo test --locked --no-default-features --features acp
+cargo test --locked --no-default-features --features acp-test-support
+cargo run --locked --no-default-features --features acp-test-support --example acp_session
+```
+
+The package consumer executes the extracted example and scripted tests.
+Separate probes cover [real agy](real-acp.md), [reference parity](acp-migration.md),
+[launch and transport behavior](acp-transport.md), [performance](acp-perf.md)
+and [build costs](acp-sizes.md).
+
+To exercise ACP alongside a separate transcript checkout without changing
+either tree, run `python3 scripts/test-acp-observer.py /path/to/reader-checkout`.
+The temporary crate combines the two feature sets and checks that reported
+occupancy, last request input and compaction counts stay independent.
+The [agy fixture](real-acp.md) can also verify the same native session
+through a separate read-only process after shutdown.

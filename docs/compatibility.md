@@ -42,3 +42,11 @@ Conversation paths are metadata only. No database schema is assumed.
 The portable suite does not certify any installed Claude or agy version.
 An executable can read or update its normal profile unless the caller scopes
 its environment and verifies how that particular runtime resolves settings.
+
+## Agent Client Protocol
+
+The [ACP v1 matrix](acp.md) is independent of the native harness features.
+The [real agent probe](real-acp.md) covers agy 1.5.31 on macOS with a local
+synthetic provider. Other ACP agents and Windows and Linux execution need
+separate acceptance. Windows workspace writes are disabled. See the
+[service limitations](acp-services.md).

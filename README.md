@@ -2,8 +2,8 @@
 
 ## 1. What is Agentamer?
 
-Agentamer is a Rust library for running native coding agents under a host
-application. Launch an executable in a pseudoterminal, supervise its process
+Agentamer is a Rust library for hosting, controlling and observing AI coding
+agents through native runtimes and ACP. Launch an executable in a pseudoterminal, supervise its process
 group, maintain a screen without an attached viewer, or use a harness's local
 protocol. You choose the executable, workspace, permissions and persistence.
 
@@ -49,8 +49,9 @@ resizes the PTY and stops the group.
 | `claude` | Session launch or resume, observer hooks, Unix inbox | Session UUID, private settings directory, inbox credentials |
 | `agy` | Antigravity interactive prompt or resume, workspace settings, conversation path | Approved workspace, private settings directory, UUID for resume |
 
-A different interactive executable can use `pty::Launch` directly. For an ACP
-client, the caller implements or supplies the protocol client.
+A different interactive executable can use `pty::Launch` directly. For ACP v1,
+use the [terminal-free client](docs/acp.md) with a native stdio executable or
+a caller-supplied asynchronous transport.
 
 ## 5. Feature Flags
 
@@ -64,7 +65,9 @@ by all dependents.
 | `pty` | `process` plus Tokio PTY or ConPTY sessions |
 | `terminal` | `pty` plus emulation, keyboard, scrollback and prompt detection |
 | `codex`, `claude`, `agy` | Each adds its adapter to `pty` independently |
-| `runtime` (default) | All six functional features |
+| `runtime` (default) | All six native hosting features |
+| `acp` | Async ACP v1, optional host services, explicit session restoration |
+| `acp-test-support` | ACP plus a scripted agent for tests |
 | `test-support` | `runtime` plus launch inspection and a test writer |
 
 Keep `test-support` out of production graphs. It exposes launch arguments

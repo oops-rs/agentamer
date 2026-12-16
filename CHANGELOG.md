@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Added the optional terminal-free ACP v1 client, strict session restoration,
+  permission callbacks, opt-in host services and live metadata.
+- Added a separate scripted ACP test feature and standalone consumer example.
+
 ## 0.1.1
 
 - Fixed Windows process inspection and child enumeration to check `win::alive`

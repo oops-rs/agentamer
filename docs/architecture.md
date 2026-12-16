@@ -120,3 +120,22 @@ Windows excludes children proven older than their recorded parent and keeps
 inaccessible candidates. Treat unknown, unsupported or failed observations as
 insufficient evidence for hibernation. Enumeration races with forks and exits,
 and a childless process can still be working.
+
+## ACP
+
+The optional [ACP client](acp.md) owns one transport, one native session and
+one active prompt. It shares Tokio and Unix rustix facilities with native
+hosting. The ACP terminal callback captures two pipes. A PTY would change
+command behavior and add terminal state that the protocol never requests.
+Process inspection cannot replace an owned child handle and wait operation.
+Applications needing platform job control can pass streams to start and
+retain process ownership. Registration, permission routing, persistence
+and business acceptance stay with the application.
+
+The pinned MIT source and [migration inventory](acp-migration.md) provide
+the compatibility baseline. A second SDK would require translating the
+existing public tool, permission and configuration shapes, auditing another
+transport and revalidating replay semantics. This implementation keeps
+the small decoded v1 subset under direct test. Future schema evolution
+requires explicit review. No external SDK size or performance is inferred.
+See [feature comparisons](acp-sizes.md) and [session workloads](acp-perf.md).
