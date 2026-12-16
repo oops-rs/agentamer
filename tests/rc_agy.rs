@@ -133,3 +133,44 @@ fn a_duplicate_cannot_mask_an_order_change_even_if_the_batch_ends_there() {
     assert!(next.events.is_empty());
     assert_eq!(reader.context_snapshot().unwrap().requests, 1);
 }
+
+#[cfg(feature = "transcript-content")]
+#[test]
+fn append_reads_each_tail_row_once_and_keeps_both_anchors() {
+    let (_dir, db, t) = fixture();
+    let reader = t.content();
+    let add = |idx: i64| {
+        db.execute(
+            "INSERT INTO steps(idx,step_type,status,metadata,step_payload,step_format)
+            VALUES (?,23,3,X'',X'08172003F20100',0)",
+            [idx],
+        )
+        .unwrap();
+    };
+    add(1);
+    add(9);
+    let old = reader.latest(Limits::default()).unwrap();
+    let saved = serde_json::to_vec(&old.next).unwrap();
+    add(14);
+    let page = reader
+        .poll(&serde_json::from_slice(&saved).unwrap(), Limits::default())
+        .unwrap();
+    assert_eq!(page.records.len(), 1);
+    assert_eq!(page.bytes_read, 3 * 7); // Both old rows and the new row.
+    let earlier = page.earlier.unwrap();
+    let replay = reader.poll(&earlier, Limits::default()).unwrap();
+    assert_eq!(replay.records, page.records);
+    assert_eq!(
+        reader.before(&earlier, Limits::default()).unwrap().records,
+        old.records
+    );
+    // Same width, changed bytes inside the penultimate step.
+    db.execute_batch("UPDATE steps SET step_payload=X'08172003F20101' WHERE idx=9")
+        .unwrap();
+    for bookmark in [page.next, replay.next, earlier] {
+        assert!(matches!(
+            reader.poll(&bookmark, Limits::default()),
+            Err(Error::Reset)
+        ));
+    }
+}

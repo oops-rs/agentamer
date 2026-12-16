@@ -22,27 +22,34 @@ pub(in crate::transcript) fn content_page(
     let mut batch = Batch::default();
     // A gap is represented by the last index to its left. Before-edges
     // also retain the first row on the right to catch edits to that page.
-    let left = if cursor.version == 0 {
-        if reverse { i64::MAX } else { -1 }
+    let verified_left = if cursor.version == 0 {
+        None
     } else {
         let state = cursor.agy.as_ref().ok_or(Error::InvalidCursor)?;
         if state.identity != id || cursor.session.as_ref() != Some(&id.0) {
             return Err(Error::Reset);
         }
         verify(&tx, STEPS, &state.tail, limits, &mut batch)?;
-        if state.before {
-            state
-                .tail
-                .0
-                .iter()
-                .rev()
-                .nth(1)
-                .ok_or(Error::InvalidCursor)?
-                .0
-        } else {
-            state.tail.high()
+        let mark = state
+            .tail
+            .0
+            .iter()
+            .rev()
+            .nth(usize::from(state.before))
+            .copied();
+        if state.before && mark.is_none() {
+            return Err(Error::InvalidCursor);
         }
+        mark
     };
+    let left = verified_left.map_or(
+        if reverse && cursor.version == 0 {
+            i64::MAX
+        } else {
+            -1
+        },
+        |m| m.0,
+    );
     let range = if reverse {
         "idx<=?1 ORDER BY idx DESC"
     } else {
@@ -109,13 +116,19 @@ pub(in crate::transcript) fn content_page(
         )
         .map_err(sql)?;
     let (next, earlier) = if let (Some(first), Some(last)) = (low, high) {
-        let mut prior = tx
-            .prepare(&format!("{STEPS} WHERE idx<?1 ORDER BY idx DESC LIMIT 1"))
-            .map_err(sql)?;
-        let mut rows = prior
-            .query([first.0, limits.record_bytes as i64])
-            .map_err(sql)?;
-        let prev = next(&mut rows, limits, &mut batch)?.map(|row| row.mark());
+        // Forward iteration starts strictly after the verified gap. Its
+        // predecessor is already known in this same SQLite snapshot.
+        let prev = if reverse {
+            let mut prior = tx
+                .prepare(&format!("{STEPS} WHERE idx<?1 ORDER BY idx DESC LIMIT 1"))
+                .map_err(sql)?;
+            let mut rows = prior
+                .query([first.0, limits.record_bytes as i64])
+                .map_err(sql)?;
+            next(&mut rows, limits, &mut batch)?.map(|row| row.mark())
+        } else {
+            verified_left
+        };
         let earlier = prev.map(|p| edge(Tail([p, first].into()), true));
         let mut tail = Tail::default();
         tail.0.extend(penultimate.or(prev));
