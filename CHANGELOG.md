@@ -13,6 +13,13 @@
   the affected projection and reconcile from a trusted source. Historical edits
   outside the validation horizon still require a fresh scan.
 
+- Kept metadata cursor encoding and default features. Preserved Codex child
+  scope across sparse resume headers, rejected out-of-order agy replay and
+  removed partial generation IDs from malformed records.
+- Distinguished agy query fallback and Claude error provenance. Avoided an
+  extra read of the verified agy predecessor on append. See the
+  [0.3 compatibility guide](docs/compat-030.md).
+
 ## 0.2.0
 
 - Added the optional terminal-free ACP v1 client, strict session restoration,

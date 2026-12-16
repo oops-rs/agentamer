@@ -131,3 +131,6 @@ files and an in-process SQLite writer. See [paging](content.md) and
 [raw benchmark reproduction](content-bench/README.md). Use a Git checkout
 for the separate benchmark workspace. The published library has no build
 dependency on it.
+
+For the 0.3.0 local candidate use the [synthetic acceptance gates](acceptance-030.md).
+Older release and installed-agent procedures remain separate.

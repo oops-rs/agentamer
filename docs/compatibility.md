@@ -66,3 +66,11 @@ graphs, native source and external consumer behavior against published
 The protocols use independent features. No umbrella flag silently adds
 SQLite to a JSONL consumer. One application can enable acp and a single
 transcript reader without selecting runtime.
+
+## Upgrading from 0.2.0
+
+The [0.3.0 downstream check](compat-030.md) compares the published version
+with the unpacked local package. See [acceptance](acceptance-030.md) and
+[application evidence](rc-evidence.md). The new content view is opt-in and
+its tests use synthetic inputs. Runtime versions in the format notes are
+historical evidence. Native operation still depends on the actual writer.

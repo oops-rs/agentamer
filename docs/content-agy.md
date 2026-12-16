@@ -20,7 +20,9 @@ fresh read-only transaction. Ordinary SQLite coordination may create
   rows and pending is false even when a tool is still running.
 * The page admits one whole step for progress. The byte budget counts
   metadata plus payload. `bytes_read` also counts up to one lookahead,
-  two verification rows and one predecessor for the earlier edge. Each
+  two verification rows and, on reverse reads, one predecessor for the earlier
+  edge. Forward reads reuse the already verified predecessor in the same
+  SQLite transaction. Each
   is capped by `record_bytes`. Oversized blobs are skipped in SQL.
   SQLite page traffic and root identity checks are outside this count.
 * Keep `record_bytes` fixed. The forward cursor verifies the last two
@@ -38,7 +40,8 @@ following tag paths describe this private format. Tests use synthetic
 databases, including the 65,536-byte user fixture in `transcript_bench.rs`.
 
 * User 19 joins text items 3.1 with newlines, falling back to response 2
-  then query 1. Client message ID is 19. File and directory scopes use
+  then query 1. Only that query fallback uses Block::Query. A query is
+  not evidence of a consumed message. Client message ID is 19. File and directory scopes use
   item 2, path 1 or 2, URI 5 or legacy path 1. Legacy images 5 carry URI
   4 and MIME 2. User media is 9.
 * Planner 20 prefers modified response 8 over 1 and message ID 6 over

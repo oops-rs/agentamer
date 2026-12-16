@@ -1,6 +1,9 @@
 # Native transcript release measurements
 
-Run from the repository root on macOS or Linux. Set BASE to an exported
+Run from the Git repository root on macOS or Linux with Python 3.11+.
+The benchmark workspace and raw samples are development inputs excluded
+from the crate archive. The runner adjusts only the path package version in
+its temporary lockfile so unchanged 0.2 and the 0.3 candidate share dependencies. Set BASE to an exported
 8293352 tree and CANDIDATE to the source to test. The driver uses temporary
 path consumers, a local target directory and a pinned consumer lockfile.
 Run serially. Repeat each command with `--tools` for the 100 MiB tool-output
@@ -177,7 +180,8 @@ observed peaks, not guaranteed process memory bounds.
 ## Post-review reader (ef0eed2)
 
 The measurements above capture earlier implementation stages. Use the
-following release measurements for the reviewed reader. For each named
+following measurements for the earlier reviewed reader. See the final
+section for 0.3.0 revalidation. For each named
 revision substitute a clean Git export as CANDIDATE. Use the same run.py
 driver as above. The pre-content run used 2485e77 (content mode), followed
 by ef0eed2 for verified-content, verified-enabled, verified-metadata,
@@ -243,3 +247,78 @@ reallocations per scan. Holding total volume constant and increasing message
 size to 1 MiB raised those peaks to 18.05/18.05/19.02 MiB. The last case
 retains up to three agy edge rows while decoding the page. Caller-owned
 pages live until dropped.
+
+## 0.3.0 local candidate revalidation
+
+Use the rc030-prefixed raw files for this round. Reproduction uses the same
+machine, release driver, ordered payload checks and quantiles described
+above. Export the indicated revisions with git archive, then pass each
+directory to the current run.py. The before and after controls differ only
+in the forward predecessor optimization and its regression test.
+
+| CSV suffix | Source | Driver arguments |
+| --- | --- | --- |
+| base, reference | 8293352 | metadata, reference |
+| original | 48f9895 | content |
+| before-reuse, after-reuse | f79ddba, 2247140 | content --format agy |
+| content, enabled, off | d4ec00a | content, enabled, metadata |
+| tools, alloc | d4ec00a | content --tools, content --allocations |
+| recheck-off, recheck-enabled, recheck-base | d4ec00a, d4ec00a, 8293352 | metadata, enabled, metadata |
+
+The final acceptance commit adds documentation and compressed samples to
+d4ec00a. Compare src, manifests and driver files with git diff. From Git
+run `python3 scripts/content-bench/report.py docs/content-bench/rc030-*.csv.gz`.
+Fresh open here includes source validation with warm filesystem caches.
+
+| Operation p50/p95 | Codex | Claude | agy |
+| --- | ---: | ---: | ---: |
+| Latest 64 of 25,600, µs | 346/373 | 282/316 | 398/501 |
+| Previous 64, µs | 342/366 | 271/298 | 379/410 |
+| Replay 25,600 × 4 KiB, ms | 128.62/129.70 | 104.02/115.61 | 78.04/91.60 |
+| Idle at that width, µs | 35/41 | 29/36 | 194/648 |
+| Append at that width, µs | 41/50 | 36/46 | 210/341 |
+| Detect reset, µs | 17/18 | 17/19 | 162/251 |
+| Replay 100 × 1 MiB tool results, ms | 186.15/186.75 | 165.16/172.83 | 125.35/131.80 |
+
+With 4 KiB messages, content replay throughput was 778/961/1282 MiB/s
+versus 770/962/1088 at 48f9895 and 1846/1748/3330 for the minimal reference.
+The latter lacks general cursor and protocol work. Large single samples
+on a shared host can be noisy. The significant repeatable agy result is
+the eliminated predecessor read. With one-MiB steps the isolated change
+reduced append from 4,194,364 to 3,145,773 logical bytes. Median latency
+fell from 12.31 to 9.20 ms. Idle stayed near 6.2 ms. Both verified tail
+rows still matter, including a same-width change to the older row. The
+later full sweep gave 6.52/6.91 ms idle and 9.37/9.44 ms append at this
+width. Narrow-step append medians of 222 and 231 µs in the ablation
+do not support a general latency improvement.
+
+For 100 one-MiB JSONL messages, process high water through reverse paging
+(latest and previous eight) was 21.3/32.7 MiB versus 30.8/28.7 MiB on
+48f9895. Through the subsequent replay it was 45.9/42.8 MiB versus
+46.9/42.8. This reproduces the lower memory regime of the streamed reader.
+It does not show a uniform RSS win over 48f9895. Peak live Rust memory
+during instrumented replay was 18.05 MiB for either JSONL reader and
+19.02 MiB for agy, compared with 1.31/1.31/1.28 MiB for the same payload
+volume in 4 KiB messages. Live heap, SQLite memory and process high water
+are distinct.
+
+### Metadata feature ablation
+
+Median milliseconds to replay 25,600 × 4 KiB messages. The second
+measurement reversed the order of the three metadata configurations.
+Each value is the median of 21 scans. Both runs are retained.
+
+| Reader | 0.2 first / repeat | 0.3 off first / repeat | 0.3 on first / repeat |
+| --- | ---: | ---: | ---: |
+| Codex | 114.06 / 112.35 | 116.01 / 114.99 | 115.40 / 116.47 |
+| Claude | 100.64 / 96.80 | 113.19 / 101.46 | 102.12 / 103.45 |
+| agy | 375.12 / 371.00 | 426.13 / 367.12 | 368.56 / 365.32 |
+
+The first feature-off sweep also showed a 267.86 ms Codex median at
+one MiB per message and a 437.71 ms p95. Rechecking the same configuration
+yielded 181.63 and 183.44 ms. The corresponding feature-on repeat had a
+179.05 ms median. The outlier did not persist. In the second sweep
+feature-on versus off changed the three medians at 4 KiB by +1.3%,
++2.0% and −0.5%. Claude on was 6.9% slower than 0.2 in the second sweep
+and 1.5% slower in the first. The shared host and the changes to shared
+decoding limit causal attribution. Keep the controls for future comparisons.

@@ -6,7 +6,7 @@ using `Transcript::poll`, `Cursor` and `ContextSnapshot` for metadata.
 
 ## Source audit
 
-Compared the crates.io 0.2.0 source (VCS `8293352`) with `48f9895`.
+Compared the crates.io 0.2.0 source (VCS `8293352`) with `48f9895` and its local 0.3.0 successor.
 The default remains `runtime`. Native hosting, ACP and the context reducer
 are unchanged. The metadata poll limit checks moved into a shared function
 with the same bounds. Reader internals changed, including JSONL scanning
@@ -21,6 +21,16 @@ a glob now collides with a local name. Cargo can enable this API through
 another dependency. Fetching payloads still requires an explicit call.
 Store content cursors separately and keep payloads out of metadata logs.
 
+The 0.3.0 reader retains a known Codex subagent scope across same-ID
+resumes with sparse headers. It rejects late agy generations crossing a
+committed step even when their IDs repeat, and discards partially decoded
+generation fields on malformed wire data. Existing metadata cursors stay
+readable. If an old reader already lost scope or committed inconsistent
+order, rebuild from the beginning. A cursor does not repair old totals.
+The unreleased 48f9895 content prototype used Text for agy query fallback
+and Stop for error categories. See [evidence checks](rc-evidence.md)
+before adapting consumers of that prototype.
+
 At Senate `eca8ae4`, the workspace disables defaults and locks registry
 0.2.0. The production `senate-machine` dependency requests `runtime`,
 `acp`, `transcript-codex`, `transcript-claude` and `transcript-agy`.
@@ -31,7 +41,7 @@ The probe models the production feature union.
 
 ## Reproduce
 
-From this checkout with Python 3.12+, a trusted archive and a populated
+From this checkout with Python 3.12+, a trusted archive built from the clean current Git HEAD and a populated
 Cargo cache, run
 
 ```sh

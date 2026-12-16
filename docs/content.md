@@ -66,7 +66,9 @@ cargo run --locked --no-default-features --features transcript-content,transcrip
   and branch. Keep an application-owned map of unresolved IDs or request
   earlier pages. A result may have no available call. Never fabricate it.
 * `ContentOrigin` identifies Codex event notifications and Claude attachments.
-  A native message can also be mirrored by a notification. A physical
+  ClaudeSystem and ClaudeAssistantError distinguish the sources of errors.
+  Block::Query marks agy query fallback. Block::ErrorClass and Block::Stop
+  carry separate evidence. A message can also be mirrored by a notification. A physical
   record alone cannot prove authorship, delivery or successful work.
   Preserve sidechains and parent links when reconstructing a branch.
   Model, turn, cwd and parent associations absent from a record may require

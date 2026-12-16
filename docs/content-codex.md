@@ -19,8 +19,10 @@ sidechain context are available. Use the stateful metadata reader for accounting
   yield one diff per path in decoded map order. Adds supply after text, deletes
   supply before text and updates supply a unified diff. A move_path also emits a Move block. WorkingDirectory
   carries an explicitly recorded cwd. Custom apply_patch input stays a whole patch.
-* A failed turn can produce an error followed by completion. Stop blocks
-  carry error classes, interruption reasons or explicit finish reasons.
+* A failed turn can produce an error followed by completion. ErrorClass blocks
+  carry error categories. Stop blocks carry interruption or finish reasons.
+  A repeated session header cannot clear a known subagent scope by omitting
+  its parent. Reverse seeks still depend on the initial usable header.
   Compactions expose their message as summary text and skip replacement
   history. Repeated physical installations remain visible.
 * Unknown record types return a diagnostic. Extra fields are ignored.

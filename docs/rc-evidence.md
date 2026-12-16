@@ -1,6 +1,6 @@
 # Senate evidence checks
 
-Compared Agentamer 48f9895 against Senate eca8ae4b by reading
+Compared original candidate 48f9895 and the 0.3.0 fixes against Senate eca8ae4b by reading
 `crates/senate-machine/src` and exercising only Agentamer's public API.
 Run the synthetic fixtures with
 
@@ -31,13 +31,17 @@ authorize any delivery or recovery action.
   structured tool decoder. The candidate selects the edited planner reply
   and omits thinking. In a temporary ablation, replacing the response
   with the identical header solely in query 19.1 still passed the same
-  user role and text assertions. Senate ignores that field. Require native
-  confirmation until the projection distinguishes query fallback.
+  user role and text assertions on 48f9895. Senate ignores that field.
+  The RC now emits Block::Query for this fallback. The regression uses
+  the same envelope in both fields and checks that only the response
+  produces Block::Text. Exclude queries from delivery evidence.
 
 For `daemon/claude_recovery.rs`, skipping a newer sidechain error leaves
 a main-thread clean end that vetoes an earlier server drop. The fixture
-retains drop UUID, time and text. Both stop reason and error class use
-`Block::Stop`, and assistant and system errors share `Kind::RuntimeError`.
+retains drop UUID, time and text. On 48f9895 both stop reason and error
+class used Block::Stop. The RC separates Block::ErrorClass and identifies
+ClaudeAssistantError and ClaudeSystem origins on Kind::RuntimeError.
+The negative control uses an error class named end_turn.
 Keep native classification, freshness, terminal and draft checks, retry
 identity and backoff. A stop string alone cannot authorize a retry.
 
