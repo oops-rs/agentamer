@@ -1,0 +1,166 @@
+use super::*;
+use serde_json::json;
+
+fn read(row: Value) -> Vec<ContentRecord> {
+    let mut out = vec![];
+    project(
+        &serde_json::to_vec(&row).unwrap(),
+        Event {
+            runtime: Runtime::Claude,
+            position: 99,
+            ..Default::default()
+        },
+        &mut out,
+    )
+    .unwrap();
+    out
+}
+
+#[test]
+fn replay_and_thinking_ablation() {
+    let mut row = json!({"type":"assistant","uuid":"a","parentUuid":"p","turnId":"t","sessionId":"sid","isSidechain":false,"message":{"id":"m","content":"visible","stop_reason":"end_turn"}});
+    let plain = read(row.clone());
+    row["message"]["content"] = json!([{"type":"thinking","thinking":"secret"},{"type":"text","text":"visible"},{"type":"redacted_thinking","data":"secret"}]);
+    let mut out = read(row.clone());
+    assert_eq!(plain, out);
+    project(
+        &serde_json::to_vec(&row).unwrap(),
+        Event {
+            runtime: Runtime::Claude,
+            position: 100,
+            ..Default::default()
+        },
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(out.len(), 2);
+    assert_eq!(out[0].blocks, out[1].blocks);
+    assert_eq!(out[1].event.position, 100);
+    assert_eq!(
+        out[0].blocks,
+        [
+            Block::Text("visible".into()),
+            Block::Stop("end_turn".into())
+        ]
+    );
+    let e = &out[0].event;
+    assert!(!e.sidechain);
+    row["isSidechain"] = json!(true);
+    assert!(read(row)[0].event.sidechain);
+    assert_eq!(
+        (
+            e.native_id.as_deref(),
+            e.parent_id.as_deref(),
+            e.turn_id.as_deref(),
+            e.request_id.as_deref()
+        ),
+        (Some("a"), Some("p"), Some("t"), Some("m"))
+    );
+}
+
+#[test]
+fn single_result_ablation() {
+    let mut row = json!({"type":"user","toolUseResult":{"stdout":"out","stderr":"err","interrupted":true,"exitCode":1},"message":{"content":[{"type":"tool_result","tool_use_id":"c","content":[{"type":"text","text":"fallback"},{"type":"thinking","thinking":"secret"}]}]}});
+    let one = read(row.clone());
+    assert_eq!(
+        one[0].blocks,
+        [Block::Output("out".into()), Block::Stderr("err".into())]
+    );
+    assert_eq!(one[0].event.status, Some(Status::Interrupted));
+    assert_eq!(one[0].event.exit_code, Some(1));
+    row["message"]["content"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type":"tool_result","tool_use_id":"d","is_error":true,"content":"failed"}));
+    let two = read(row);
+    assert_eq!(two[0].blocks, [Block::Output("fallback".into())]);
+    assert_eq!(two[0].event.status, Some(Status::Unknown));
+    assert_eq!(two[1].event.status, Some(Status::Failure));
+    assert_eq!(two[1].event.call_id.as_deref(), Some("d"));
+}
+
+#[test]
+fn calls_and_attachments() {
+    let input = json!({"command":"echo foo"});
+    let rows = read(json!({"type":"assistant","message":{"content":[
+        {"type":"tool_use","id":"a","name":"Bash","input":input},
+        {"type":"tool_use","id":"b","name":"Edit","input":{"file_path":"f","old_string":"x","new_string":"y"}},
+        {"type":"document","source":{"file_id":"ref","media_type":"application/pdf"}},
+        {"type":"image","source":{"type":"base64","data":"secret"}},
+        {"type":"future","text":"secret"}
+    ]}}));
+    assert_eq!(
+        rows[0].blocks,
+        [
+            Block::Arguments(input.to_string()),
+            Block::Command("echo foo".into())
+        ]
+    );
+    assert_eq!(
+        rows[1].blocks[1],
+        Block::Diff {
+            path: Some("f".into()),
+            before: Some("x".into()),
+            after: Some("y".into()),
+            patch: None
+        }
+    );
+    assert_eq!(
+        rows[2].blocks,
+        [Block::Attachment {
+            reference: "ref".into(),
+            media_type: Some("application/pdf".into())
+        }]
+    );
+    assert_eq!(rows[3].blocks, [Block::Unsupported]);
+    assert_eq!(
+        rows[4].event.kind,
+        Kind::Diagnostic(Diagnostic::UnknownRecord)
+    );
+    assert_eq!(rows[4].blocks, [Block::Unsupported]);
+}
+
+#[test]
+fn roles_and_errors() {
+    for (flag, role) in [
+        ("isCompactSummary", Role::Summary),
+        ("isMeta", Role::Injected),
+        ("isVisibleInTranscriptOnly", Role::Injected),
+        ("other", Role::User),
+    ] {
+        let row = read(json!({"type":"user",(flag):true,"message":{"content":"msg"}}));
+        assert_eq!(row[0].event.kind, Kind::Message(role));
+        assert_eq!(row[0].blocks, [Block::Text("msg".into())]);
+    }
+    let err = read(
+        json!({"type":"assistant","isApiErrorMessage":true,"error":"limit","message":{"content":"failed"}}),
+    );
+    assert_eq!(err[0].event.kind, Kind::RuntimeError);
+    assert_eq!(
+        err[0].blocks,
+        [Block::Error("failed".into()), Block::Stop("limit".into())]
+    );
+}
+
+#[test]
+fn rejects_bad_envelopes_before_emitting() {
+    for (row, expected) in [
+        (json!({"isSidechain":1}), Diagnostic::Malformed),
+        (json!({"sessionId":"../bad"}), Diagnostic::MissingIdentity),
+        (
+            json!({"type":"user","message":{"content":vec!["x";257]}}),
+            Diagnostic::Oversized,
+        ),
+    ] {
+        let mut out = vec![];
+        assert_eq!(
+            project(
+                &serde_json::to_vec(&row).unwrap(),
+                Event::default(),
+                &mut out
+            ),
+            Err(expected)
+        );
+        assert!(out.is_empty());
+    }
+}

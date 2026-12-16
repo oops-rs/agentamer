@@ -1,4 +1,4 @@
-//! Claude Code JSONL. Emit only allow-listed metadata, never block text.
+//! Claude Code JSONL. Shared JSONL decoding for metadata and opt-in content.
 use super::*;
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -167,13 +167,7 @@ fn tool_result(event: &mut Event, block: &Value, meta: &Value, key: Option<&[u8;
     }
 }
 
-pub(super) fn parse(
-    line: &[u8],
-    state: &mut State,
-    mut base: Event,
-    out: &mut Vec<Event>,
-    key: Option<&[u8; 32]>,
-) -> Result<(), Diagnostic> {
+fn decode(line: &[u8], base: &mut Event) -> Result<Value, Diagnostic> {
     if super::jsonl::dense(line) {
         return Err(Diagnostic::Oversized);
     }
@@ -195,6 +189,30 @@ pub(super) fn parse(
     base.native_id = label(&record["uuid"]);
     base.parent_id = label(&record["parentUuid"]);
     base.timestamp = label(&record["timestamp"]);
+    Ok(record)
+}
+
+#[cfg(feature = "transcript-content")]
+mod projection;
+
+#[cfg(feature = "transcript-content")]
+pub(super) fn project(
+    line: &[u8],
+    mut base: Event,
+    out: &mut Vec<ContentRecord>,
+) -> Result<(), Diagnostic> {
+    let record = decode(line, &mut base)?;
+    projection::emit(&record, base, out)
+}
+
+pub(super) fn parse(
+    line: &[u8],
+    state: &mut State,
+    mut base: Event,
+    out: &mut Vec<Event>,
+    key: Option<&[u8; 32]>,
+) -> Result<(), Diagnostic> {
+    let record = decode(line, &mut base)?;
     let message = &record["message"];
     let assistant = record["type"] == "assistant";
     let synthetic = message["model"] == "<synthetic>" || record["isSynthetic"] == true;
@@ -229,62 +247,24 @@ pub(super) fn parse(
         false
     };
     let start = out.len();
-    let role = match record["type"].as_str() {
-        Some("assistant") if record["isApiErrorMessage"] == true => {
-            base.kind = Kind::RuntimeError;
-            None
-        }
-        Some("assistant") if !synthetic => {
-            if !message["usage"].is_null() {
-                let mut e = base.clone();
-                e.kind = if e.request_id.is_none() {
-                    Kind::Diagnostic(Diagnostic::MissingIdentity)
-                } else {
-                    match usage(&message["usage"]) {
-                        Ok(tokens) => {
-                            e.usage = Some(tokens);
-                            Kind::Usage
-                        }
-                        Err(d) => Kind::Diagnostic(d),
+    let role = classify(&record, &mut base, synthetic);
+    if role == Some(Role::Assistant) {
+        if !message["usage"].is_null() {
+            let mut e = base.clone();
+            e.kind = if e.request_id.is_none() {
+                Kind::Diagnostic(Diagnostic::MissingIdentity)
+            } else {
+                match usage(&message["usage"]) {
+                    Ok(tokens) => {
+                        e.usage = Some(tokens);
+                        Kind::Usage
                     }
-                };
-                out.push(e);
-            }
-            Some(Role::Assistant)
-        }
-        Some("assistant") => Some(Role::Injected),
-        Some("user") if record["isCompactSummary"] == true => Some(Role::Summary),
-        Some("user") if record["isMeta"] == true || record["isVisibleInTranscriptOnly"] == true => {
-            Some(Role::Injected)
-        }
-        Some("user") => Some(Role::User),
-        Some("system") => {
-            base.kind = match record["subtype"].as_str() {
-                Some("compact_boundary") => Kind::Compaction(CompactionKind::Full),
-                Some("microcompact_boundary") => Kind::Compaction(CompactionKind::Micro),
-                Some("api_error" | "error") => Kind::RuntimeError,
-                Some("informational") => Kind::Message(Role::System),
-                _ => Kind::Diagnostic(Diagnostic::UnknownRecord),
+                    Err(d) => Kind::Diagnostic(d),
+                }
             };
-            base.bytes = record["content"].as_str().map(|s| s.len() as u64);
-            None
+            out.push(e);
         }
-        Some("attachment") => {
-            let a = &record["attachment"];
-            let (role, content) = match a["type"].as_str() {
-                Some("queued_command") => (Role::Unknown, &a["prompt"]),
-                Some("hook_additional_context") => (Role::Injected, &a["content"]),
-                _ => (Role::Unknown, &Value::Null),
-            };
-            base.kind = Kind::Message(role);
-            base.bytes = text(content).map(|s| s.len() as u64);
-            None
-        }
-        _ => {
-            base.kind = Kind::Diagnostic(Diagnostic::UnknownRecord);
-            None
-        }
-    };
+    }
     if replay {
         base.kind = Kind::Metadata;
     } else if let Some(role) = role {
@@ -341,4 +321,46 @@ pub(super) fn parse(
         out.push(base);
     }
     Ok(())
+}
+
+fn classify(record: &Value, base: &mut Event, synthetic: bool) -> Option<Role> {
+    match record["type"].as_str() {
+        Some("assistant") if record["isApiErrorMessage"] == true => {
+            base.kind = Kind::RuntimeError;
+            None
+        }
+        Some("assistant") if !synthetic => Some(Role::Assistant),
+        Some("assistant") => Some(Role::Injected),
+        Some("user") if record["isCompactSummary"] == true => Some(Role::Summary),
+        Some("user") if record["isMeta"] == true || record["isVisibleInTranscriptOnly"] == true => {
+            Some(Role::Injected)
+        }
+        Some("user") => Some(Role::User),
+        Some("system") => {
+            base.kind = match record["subtype"].as_str() {
+                Some("compact_boundary") => Kind::Compaction(CompactionKind::Full),
+                Some("microcompact_boundary") => Kind::Compaction(CompactionKind::Micro),
+                Some("api_error" | "error") => Kind::RuntimeError,
+                Some("informational") => Kind::Message(Role::System),
+                _ => Kind::Diagnostic(Diagnostic::UnknownRecord),
+            };
+            base.bytes = record["content"].as_str().map(|s| s.len() as u64);
+            None
+        }
+        Some("attachment") => {
+            let a = &record["attachment"];
+            let (role, content) = match a["type"].as_str() {
+                Some("queued_command") => (Role::Unknown, &a["prompt"]),
+                Some("hook_additional_context") => (Role::Injected, &a["content"]),
+                _ => (Role::Unknown, &Value::Null),
+            };
+            base.kind = Kind::Message(role);
+            base.bytes = text(content).map(|s| s.len() as u64);
+            None
+        }
+        _ => {
+            base.kind = Kind::Diagnostic(Diagnostic::UnknownRecord);
+            None
+        }
+    }
 }
