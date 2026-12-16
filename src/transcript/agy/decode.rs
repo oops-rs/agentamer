@@ -111,7 +111,7 @@ pub(super) fn step(
                 if let Some(text) = user {
                     out[0].push(Block::Text(text));
                 } else if let Some(query) = input.text(1)? {
-                    out[0].push(Block::Text(query.into()));
+                    out[0].push(Block::Query(query.into()));
                 }
                 for item in input.messages(3) {
                     let scope = item?.nested(2)?;

@@ -152,7 +152,10 @@ fn failures_and_filtering() {
     );
     assert_eq!(
         failed[0].blocks,
-        [Block::Error("oops".into()), Block::Stop("limit".into())]
+        [
+            Block::Error("oops".into()),
+            Block::ErrorClass("limit".into())
+        ]
     );
     assert_eq!(failed[1].blocks, [Block::Stop("error".into())]);
     let abort = read(

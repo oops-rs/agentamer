@@ -206,9 +206,14 @@ pub(super) fn project(
     let begin = out.len();
     projection::emit(&record, base, out)?;
     for projected in &mut out[begin..] {
-        if record["type"] == "attachment" {
-            projected.origin = ContentOrigin::ClaudeAttachment;
-        }
+        projected.origin = match record["type"].as_str() {
+            Some("attachment") => ContentOrigin::ClaudeAttachment,
+            Some("system") => ContentOrigin::ClaudeSystem,
+            Some("assistant") if record["isApiErrorMessage"] == true => {
+                ContentOrigin::ClaudeAssistantError
+            }
+            _ => ContentOrigin::Native,
+        };
         if matches!(projected.event.kind, Kind::Diagnostic(_)) {
             projected
                 .blocks

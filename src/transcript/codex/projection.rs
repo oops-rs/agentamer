@@ -97,7 +97,7 @@ pub(super) fn project(
                     .as_str()
                     .or_else(|| info.as_object()?.keys().next().map(String::as_str))
                 {
-                    blocks.push(Block::Stop(class.into()));
+                    blocks.push(Block::ErrorClass(class.into()));
                 }
                 event.status = Some(Status::Failure);
             }

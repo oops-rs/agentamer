@@ -37,6 +37,9 @@ pub(super) fn check_projection(value: &serde_json::Value) -> Result<(), Diagnost
 #[non_exhaustive]
 pub enum Block {
     Text(String),
+    /// Antigravity query fallback when user items and response are absent.
+    /// This is not evidence that the runtime consumed a prompt.
+    Query(String),
     Arguments(String),
     Command(String),
     Output(String),
@@ -57,7 +60,9 @@ pub enum Block {
         media_type: Option<String>,
     },
     Error(String),
-    /// Native finish reason or API error class.
+    /// Native error classification, separate from the finish reason.
+    ErrorClass(String),
+    /// Native finish or interruption reason.
     Stop(String),
     Unsupported,
 }
@@ -69,6 +74,8 @@ pub enum ContentOrigin {
     Native,
     CodexNotification,
     ClaudeAttachment,
+    ClaudeSystem,
+    ClaudeAssistantError,
 }
 
 /// One projected event. The pair of position and index is local to this

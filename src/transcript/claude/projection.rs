@@ -99,7 +99,7 @@ pub(super) fn emit(
     }
     if base.kind == Kind::RuntimeError {
         if let Some(class) = label(&r["error"]["type"]).or_else(|| label(&r["error"])) {
-            tail.push(Block::Stop(class));
+            tail.push(Block::ErrorClass(class));
         }
         base.status = Some(Status::Failure);
         if let Some(s) = string(&r["error"]["message"]) {

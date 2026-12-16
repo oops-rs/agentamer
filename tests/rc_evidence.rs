@@ -107,6 +107,7 @@ fn claude_main_clean_end_vetoes_earlier_drop_despite_sidechain_error() {
     );
     let error = main.next().unwrap();
     assert_eq!(error.event.kind, Kind::RuntimeError);
+    assert_eq!(error.origin, ContentOrigin::ClaudeAssistantError);
     assert_eq!(error.event.timestamp.as_deref(), Some(TIME));
     assert_eq!(error.event.native_id.as_deref(), Some("drop"));
     assert_eq!(
@@ -114,7 +115,7 @@ fn claude_main_clean_end_vetoes_earlier_drop_despite_sidechain_error() {
         [
             Block::Error(msg.into()),
             Block::Stop("stop_sequence".into()),
-            Block::Stop("server_error".into())
+            Block::ErrorClass("server_error".into())
         ]
     );
     assert_eq!(rows[2].event.kind, Kind::RuntimeError);
@@ -145,10 +146,37 @@ fn agy_response_and_modified_reply_exclude_query_and_thinking() {
         let payload = [vec![8, kind, 32, 3], body].concat();
         db.execute("INSERT INTO steps(idx,step_type,status,metadata,step_payload,step_format) VALUES(?,?,3,X'1804',?,0)",rusqlite::params![idx,kind,payload]).unwrap();
     }
+    // Same literal envelope in query only must stay distinguishable.
+    let query = field(&[154, 1], &field(&[10], delivery(4).as_bytes()));
+    let payload = [vec![8, 14, 32, 3], query].concat();
+    db.execute("INSERT INTO steps(idx,step_type,status,metadata,step_payload,step_format) VALUES(2,14,3,X'1804',?,0)",[payload]).unwrap();
     let rows = read(Source::agy_database(path).expect_session("demo"));
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[2].blocks, [Block::Query(delivery(4))]);
     assert_eq!(rows[0].event.kind, Kind::Message(Role::User));
     assert_eq!(rows[0].blocks, [Block::Text(delivery(4))]);
     assert_eq!(rows[1].event.kind, Kind::Message(Role::Assistant));
     assert_eq!(rows[1].blocks, [Block::Text("PRIVATE final".into())]);
+}
+
+#[test]
+fn identical_error_text_does_not_merge_system_and_assistant_or_mask_stop() {
+    let rows = lines(
+        &[
+            json!({"type":"system","subtype":"api_error","message":"PRIVATE"}),
+            json!({"type":"assistant","isApiErrorMessage":true,"error":"end_turn","message":{"content":"PRIVATE","stop_reason":"stop_sequence"}}),
+        ],
+        |p| Source::claude(p),
+    );
+    assert_eq!(rows[0].origin, ContentOrigin::ClaudeSystem);
+    assert_eq!(rows[1].origin, ContentOrigin::ClaudeAssistantError);
+    assert_eq!(
+        rows[1].blocks,
+        [
+            Block::Error("PRIVATE".into()),
+            Block::Stop("stop_sequence".into()),
+            Block::ErrorClass("end_turn".into())
+        ]
+    );
+    assert!(rows.iter().all(|r| r.event.kind == Kind::RuntimeError));
 }

@@ -138,7 +138,10 @@ fn roles_and_errors() {
     assert_eq!(err[0].event.kind, Kind::RuntimeError);
     assert_eq!(
         err[0].blocks,
-        [Block::Error("failed".into()), Block::Stop("limit".into())]
+        [
+            Block::Error("failed".into()),
+            Block::ErrorClass("limit".into())
+        ]
     );
 }
 
