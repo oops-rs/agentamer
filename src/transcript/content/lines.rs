@@ -171,7 +171,7 @@ impl Backward<'_> {
             self.page.bytes_read += buf.len() as u64;
             let mut high = buf.len();
             loop {
-                let newline = buf[..high].iter().rposition(|&b| b == b'\n');
+                let newline = memchr::memrchr(b'\n', &buf[..high]);
                 let low = newline.map_or(0, |i| i + 1);
                 let pos = left + low as u64;
                 let fragment = &buf[low..high];

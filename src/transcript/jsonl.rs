@@ -79,7 +79,7 @@ pub(super) fn scan(
             if buf.is_empty() {
                 break false;
             }
-            let newline = buf.iter().position(|&b| b == b'\n');
+            let newline = memchr::memchr(b'\n', buf);
             let len = newline.unwrap_or(buf.len());
             if progress.skipping.is_none() {
                 if line.len() + len > limits.record_bytes {

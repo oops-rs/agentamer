@@ -9,6 +9,7 @@ dependencies = [
  "anyhow",
  "hmac",
  "libc",
+ "memchr",
  "pty-process",
  "rusqlite",
  "rustix",

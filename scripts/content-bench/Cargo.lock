@@ -8,6 +8,7 @@ version = "0.3.0"
 dependencies = [
  "hmac",
  "libc",
+ "memchr",
  "rusqlite",
  "serde",
  "serde_json",
