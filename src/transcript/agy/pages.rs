@@ -2,11 +2,9 @@ use super::*;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(in crate::transcript) struct ContentState {
-    identity: (String, String),
+    identity: Identity,
     tail: Tail,
     before: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    predecessor: Option<i64>,
 }
 
 // A full window alone cannot see an insertion just before its first
@@ -25,28 +23,50 @@ fn predecessor(db: &Connection, tail: &Tail, width: usize) -> Result<Option<i64>
     .map_err(sql)
 }
 
+// Keep the three 0.3.0 fields, including for positional Serde formats.
+// Only extended windows can carry an extra leading index. Its empty
+// digest cannot stand for a checked payload. Strip it before rolling.
+const INDEX_ONLY: [u8; 16] = [0; 16];
+
+type Identity = (String, String);
+
 fn check_edge(
     tx: &Connection,
     source: &Source,
     cursor: &ContentCursor,
     limits: Limits,
     batch: &mut Batch,
-) -> Result<(String, String), Error> {
+) -> Result<(Identity, Tail), Error> {
     let id = identity(tx)?;
     if source.expected.as_ref().is_some_and(|s| s != &id.0) {
         return Err(Error::SessionMismatch);
     }
-    if cursor.version != 0 {
-        let state = cursor.agy.as_ref().ok_or(Error::InvalidCursor)?;
-        if state.identity != id || cursor.session.as_ref() != Some(&id.0) {
-            return Err(Error::Reset);
-        }
-        verify(tx, STEPS, &state.tail, source.step_window, limits, batch)?;
-        if state.predecessor != predecessor(tx, &state.tail, source.step_window)? {
-            return Err(Error::Reset);
+    if cursor.version == 0 {
+        return Ok((id, Tail::default()));
+    }
+    let state = cursor.agy.as_ref().ok_or(Error::InvalidCursor)?;
+    if state.identity != id || cursor.session.as_ref() != Some(&id.0) {
+        return Err(Error::Reset);
+    }
+    let width = source.step_window;
+    let mut tail = state.tail.clone();
+    let gap = if width > 2 && tail.0.len() == width + 1 {
+        tail.0.pop_front()
+    } else {
+        None
+    };
+    verify(tx, STEPS, &tail, width, limits, batch)?;
+    if gap != predecessor(tx, &tail, width)?.map(|idx| (idx, INDEX_ONLY)) {
+        return Err(Error::Reset);
+    }
+    if state.before {
+        // Forward replay will return the first row on the right.
+        tail.0.pop_back();
+        if tail.0.is_empty() {
+            return Err(Error::InvalidCursor);
         }
     }
-    Ok(id)
+    Ok((id, tail))
 }
 
 pub(in crate::transcript) fn verify_steps(
@@ -75,21 +95,7 @@ pub(in crate::transcript) fn content_page(
     let mut db = open(source, limits)?;
     let tx = db.transaction().map_err(sql)?;
     let mut batch = Batch::default();
-    let id = check_edge(&tx, source, cursor, limits, &mut batch)?;
-    // A gap is represented by the last index to its left. Before-edges
-    // also retain the first row on the right to catch edits to that page.
-    let mut previous = Tail::default();
-    if cursor.version != 0 {
-        let state = cursor.agy.as_ref().ok_or(Error::InvalidCursor)?;
-        previous = state.tail.clone();
-        if state.before {
-            // First row on the right will be returned by a forward replay.
-            previous.0.pop_back();
-            if previous.0.is_empty() {
-                return Err(Error::InvalidCursor);
-            }
-        }
-    }
+    let (id, mut previous) = check_edge(&tx, source, cursor, limits, &mut batch)?;
     let left = if reverse && cursor.version == 0 {
         i64::MAX
     } else {
@@ -149,12 +155,14 @@ pub(in crate::transcript) fn content_page(
         }
     }
     let high = edges.back().map_or(left, |row| row.idx);
-    let edge = |tail, before| -> Result<ContentCursor, Error> {
+    let edge = |mut tail: Tail, before| -> Result<ContentCursor, Error> {
+        if let Some(idx) = predecessor(&tx, &tail, width)? {
+            tail.0.push_front((idx, INDEX_ONLY));
+        }
         let mut result = cursor.clone();
         result.session = Some(id.0.clone());
         result.agy = Some(ContentState {
             identity: id.clone(),
-            predecessor: predecessor(&tx, &tail, width)?,
             tail,
             before,
         });
