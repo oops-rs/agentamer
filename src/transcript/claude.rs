@@ -203,10 +203,19 @@ pub(super) fn project(
 ) -> Result<(), Diagnostic> {
     let record = decode(line, &mut base)?;
     super::content::check_projection(&record)?;
+    let leaf_id = label(&record["leafUuid"]);
+    if record["type"] == "summary" && base.parent_id.is_none() {
+        base.parent_id.clone_from(&leaf_id);
+    }
     let begin = out.len();
     projection::emit(&record, base, out)?;
     for projected in &mut out[begin..] {
+        projected.leaf_id.clone_from(&leaf_id);
         projected.origin = match record["type"].as_str() {
+            Some("summary") => ContentOrigin::ClaudeSummary,
+            Some("user") if record["isCompactSummary"] == true => {
+                ContentOrigin::ClaudeCompactSummary
+            }
             Some("attachment") => ContentOrigin::ClaudeAttachment,
             Some("system") => ContentOrigin::ClaudeSystem,
             Some("assistant") if record["isApiErrorMessage"] == true => {

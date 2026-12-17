@@ -73,6 +73,10 @@ pub enum Block {
 pub enum ContentOrigin {
     Native,
     CodexNotification,
+    /// Claude top-level summary record.
+    ClaudeSummary,
+    /// Claude user message marked isCompactSummary.
+    ClaudeCompactSummary,
     ClaudeAttachment,
     ClaudeSystem,
     ClaudeAssistantError,
@@ -88,6 +92,8 @@ pub struct ContentRecord {
     /// Additional Claude identities when distinct from the envelope UUID.
     pub message_id: Option<String>,
     pub request_ref: Option<String>,
+    /// Claude leafUuid, independent of the parent link.
+    pub leaf_id: Option<String>,
     pub blocks: Vec<Block>,
 }
 
@@ -99,6 +105,7 @@ impl ContentRecord {
             origin: ContentOrigin::Native,
             message_id: None,
             request_ref: None,
+            leaf_id: None,
         }
     }
 }
