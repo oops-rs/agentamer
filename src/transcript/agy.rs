@@ -275,6 +275,39 @@ pub(super) fn poll(
     limits: Limits,
     batch: &mut Batch,
 ) -> Result<(), Error> {
+    merge(
+        source,
+        state,
+        limits,
+        batch,
+        #[cfg(feature = "transcript-content")]
+        None,
+    )
+}
+
+#[cfg(feature = "transcript-content")]
+pub(super) fn poll_both(
+    source: &Source,
+    limits: Limits,
+    batch: &mut Batch,
+    page: &mut ContentPage,
+) -> Result<(), Error> {
+    let mut state = active(batch.next.agy.take(), batch.next.version)?;
+    merge(source, &mut state, limits, batch, Some(page))?;
+    batch.next.agy = Some(state);
+    for event in &batch.events {
+        batch.next.identify(source, event)?;
+    }
+    Ok(())
+}
+
+fn merge(
+    source: &Source,
+    state: &mut State,
+    limits: Limits,
+    batch: &mut Batch,
+    #[cfg(feature = "transcript-content")] mut content: Option<&mut ContentPage>,
+) -> Result<(), Error> {
     let mut db = open(source, limits)?;
     let tx = db.transaction().map_err(sql)?;
     let id = identity(&tx)?;
@@ -292,6 +325,16 @@ pub(super) fn poll(
         state.identity = Some(id.clone());
     }
     verify(&tx, STEPS, &state.steps, source.step_window, limits, batch)?;
+    #[cfg(feature = "transcript-content")]
+    if let Some(page) = content.as_deref_mut() {
+        if page.next.version != 0 {
+            let (tail, before) = pages::saved_edge(&tx, &page.next, &id, source.step_window)?;
+            if before || tail.0 != state.steps.0 {
+                return Err(Error::InvalidCursor);
+            }
+        }
+        page.bytes_read = batch.bytes_read;
+    }
     verify(&tx, GENERATIONS, &state.generations, 2, limits, batch)?;
     let select = |sql: &str| tx.prepare(&format!("{sql} WHERE idx>?1 ORDER BY idx"));
     let mut steps = select(STEPS).map_err(sql)?;
@@ -304,6 +347,12 @@ pub(super) fn poll(
         .map_err(sql)?;
     let initial_step = state.steps.high();
     let start = batch.bytes_read;
+    #[cfg(feature = "transcript-content")]
+    let mut blocks = 0;
+    #[cfg(feature = "transcript-content")]
+    let mut full = false;
+    #[cfg(not(feature = "transcript-content"))]
+    let full = false;
     let mut step = next(&mut steps, limits, batch)?;
     let mut generation = None;
     for count in 0..=limits.records {
@@ -328,7 +377,9 @@ pub(super) fn poll(
         if generation.is_none() && step.is_none() {
             break;
         }
-        if count == limits.records || (count > 0 && batch.bytes_read - start > limits.bytes as u64)
+        if full
+            || count == limits.records
+            || (count > 0 && batch.bytes_read - start > limits.bytes as u64)
         {
             batch.more = true;
             break;
@@ -380,11 +431,51 @@ pub(super) fn poll(
             }
             state.last_was_step = true;
             state.steps.push(row.mark(), source.step_window);
+            // Content-only fields can carry native IDs or fail validation
+            // independently. Decode both views from the same buffered step.
+            #[cfg(feature = "transcript-content")]
+            if let Some(page) = content.as_deref_mut() {
+                if page.records.is_empty() && initial_step >= 0 {
+                    page.earlier = Some(pages::edge(
+                        &tx,
+                        &page.next,
+                        &id,
+                        state.steps.clone(),
+                        source.step_window,
+                        true,
+                    )?);
+                }
+                let (primary, extra) = pages::project(&row, &id.0, source);
+                blocks += primary.blocks.len() + extra.as_ref().map_or(0, |r| r.blocks.len());
+                page.records.push(primary);
+                page.records.extend(extra);
+                full = blocks >= super::content::PAGE_BLOCKS;
+                page.bytes_read += (row.metadata.len() + row.data.len()) as u64;
+            }
             let decoded = row.decode(&id.0, source, false);
             batch.events.push(decoded.first);
             batch.events.extend(decoded.second);
             step = next(&mut steps, limits, batch)?;
         }
+    }
+    #[cfg(feature = "transcript-content")]
+    if let Some(page) = content {
+        if let Some(row) = step {
+            page.more = true;
+            page.bytes_read += (row.metadata.len() + row.data.len()) as u64;
+        }
+        if page.records.is_empty() && page.next.version != 0 {
+            page.earlier = (initial_step >= 0).then(|| page.next.clone());
+            return Ok(());
+        }
+        page.next = pages::edge(
+            &tx,
+            &page.next,
+            &id,
+            state.steps.clone(),
+            source.step_window,
+            false,
+        )?;
     }
     Ok(())
 }

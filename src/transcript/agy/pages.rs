@@ -44,22 +44,9 @@ fn check_edge(
     if cursor.version == 0 {
         return Ok((id, Tail::default()));
     }
-    let state = cursor.agy.as_ref().ok_or(Error::InvalidCursor)?;
-    if state.identity != id || cursor.session.as_ref() != Some(&id.0) {
-        return Err(Error::Reset);
-    }
-    let width = source.step_window;
-    let mut tail = state.tail.clone();
-    let gap = if width > 2 && tail.0.len() == width + 1 {
-        tail.0.pop_front()
-    } else {
-        None
-    };
-    verify(tx, STEPS, &tail, width, limits, batch)?;
-    if gap != predecessor(tx, &tail, width)?.map(|idx| (idx, INDEX_ONLY)) {
-        return Err(Error::Reset);
-    }
-    if state.before {
+    let (mut tail, before) = saved_edge(tx, cursor, &id, source.step_window)?;
+    verify(tx, STEPS, &tail, source.step_window, limits, batch)?;
+    if before {
         // Forward replay will return the first row on the right.
         tail.0.pop_back();
         if tail.0.is_empty() {
@@ -67,6 +54,33 @@ fn check_edge(
         }
     }
     Ok((id, tail))
+}
+
+// Check the content-specific gap and return just the marks to verify.
+// The joint merge already verified the metadata marks in this snapshot.
+pub(super) fn saved_edge(
+    tx: &Connection,
+    cursor: &ContentCursor,
+    id: &Identity,
+    width: usize,
+) -> Result<(Tail, bool), Error> {
+    let state = cursor.agy.as_ref().ok_or(Error::InvalidCursor)?;
+    if state.identity != *id || cursor.session.as_ref() != Some(&id.0) {
+        return Err(Error::Reset);
+    }
+    let mut tail = state.tail.clone();
+    let gap = if width > 2 && tail.0.len() == width + 1 {
+        tail.0.pop_front()
+    } else {
+        None
+    };
+    if tail.0.len() > width {
+        return Err(Error::InvalidCursor);
+    }
+    if gap != predecessor(tx, &tail, width)?.map(|idx| (idx, INDEX_ONLY)) {
+        return Err(Error::Reset);
+    }
+    Ok((tail, state.before))
 }
 
 pub(super) fn pending(status: i64) -> Option<bool> {
@@ -108,6 +122,27 @@ pub(in crate::transcript) fn verify_steps(
     let mut batch = Batch::default();
     check_edge(&tx, source, cursor, limits, &mut batch)?;
     Ok(batch.bytes_read)
+}
+
+pub(super) fn edge(
+    tx: &Connection,
+    cursor: &ContentCursor,
+    id: &Identity,
+    mut tail: Tail,
+    width: usize,
+    before: bool,
+) -> Result<ContentCursor, Error> {
+    if let Some(idx) = predecessor(tx, &tail, width)? {
+        tail.0.push_front((idx, INDEX_ONLY));
+    }
+    let mut result = cursor.clone();
+    result.session = Some(id.0.clone());
+    result.agy = Some(ContentState {
+        identity: id.clone(),
+        tail,
+        before,
+    });
+    Ok(result)
 }
 
 pub(in crate::transcript) fn content_page(
@@ -168,19 +203,7 @@ pub(in crate::transcript) fn content_page(
         }
     }
     let high = edges.back().map_or(left, |row| row.idx);
-    let edge = |mut tail: Tail, before| -> Result<ContentCursor, Error> {
-        if let Some(idx) = predecessor(&tx, &tail, width)? {
-            tail.0.push_front((idx, INDEX_ONLY));
-        }
-        let mut result = cursor.clone();
-        result.session = Some(id.0.clone());
-        result.agy = Some(ContentState {
-            identity: id.clone(),
-            tail,
-            before,
-        });
-        Ok(result)
-    };
+    let edge = |tail, before| edge(&tx, cursor, &id, tail, width, before);
     let more = tx
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM steps WHERE idx>?1)",
