@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.4.0
+
+- Codex `expect_session` now scopes headerless **metadata and content**
+  reads. The registered thread and unscoped rows are retained, while
+  explicit foreign IDs are skipped. Rebuild affected usage and search
+  checkpoints to remove previously included foreign evidence.
+- Positioned JSONL `Diagnostic(Oversized)` events can now carry `call_id`
+  and `tool_name` from a bounded 4 KiB prefix. Treat these fields as hints.
+- `AgyFollow` can retain a shared read-only SQLite connection and page
+  cache across polls. Clones share these resources. Call `release_cache()`
+  when idle to release locks and file handles without losing the checkpoint.
+  Live validation can reuse SQLite change information and track WAL overflow
+  pages. Restart, partial catch-up and WAL rollover can still require a
+  full shape scan. [Resource and consistency limits](docs/agy-follow-live.md).
+- Added the opt-in `transcript-reasoning-summaries` feature. Call
+  `reasoning_summaries()` explicitly to include supported Codex and Claude
+  provider summaries at placeholder positions. Hidden, encrypted, redacted
+  and unverified reasoning remains excluded. Metadata reads stay separate.
+  [Provider requirements](docs/provider-projection.md).
+- Added `poll_both` and `BothCursor` for independent metadata and content
+  projections from a shared forward scan, plus JSONL `at_end` and
+  `line_boundary`. Added user-text classification and delivery unwrapping
+  helpers and `codex_shell_output()` for bounded shell header removal.
+
 ## 0.3.2
 
 - Added `ContentReader::poll_agy` with a separate `AgyFollow` continuation.

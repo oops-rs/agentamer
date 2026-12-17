@@ -1,6 +1,6 @@
 # Compatibility
 
-Agentamer 0.3.2 uses Rust 2024 and has an MSRV of 1.95. The locked graph
+Agentamer 0.4.0 uses Rust 2024 and has an MSRV of 1.95. The locked graph
 is checked with Rust 1.95.0. Use a Tokio runtime with I/O and time enabled
 for PTY sessions and async harness operations.
 
@@ -99,7 +99,7 @@ existing lockfile run `cargo update -p agentamer --precise 0.3.1`.
   patch. [Older 0.2 checkpoints](content-codex.md#upgrading-codex-metadata-checkpoints)
   may already contain misclassified child usage.
 
-## Upgrading from 0.3.1
+## Upgrading from 0.3.1 to 0.3.2
 
 The 0.3 Cargo range includes 0.3.2. For an existing lockfile run
 `cargo update -p agentamer --precise 0.3.2`. Default features, normal
@@ -120,3 +120,17 @@ dependencies and Rust 1.95 are unchanged. All additions are opt-in.
   made without it are unchanged.
 - `at_line` accepts only a line boundary of the current file. A Codex
   cursor built this way takes its scope from the first session header.
+
+## Upgrading from 0.3.2 to 0.4.0
+
+Set the Cargo dependency requirement to `0.4.0`. The default runtime
+and Rust 1.95 minimum are unchanged. Review the [release notes](../CHANGELOG.md#040)
+before reusing derived state. Rebuild headerless Codex projections with
+the expected session, and handle optional tool labels on oversized
+diagnostics. Store a new paired checkpoint for joint reads. Rebuild the
+content view when switching reasoning modes.
+
+Keep a live agy follow only while watching. Release its shared connection
+with `release_cache()` before changing journal modes or replacing a
+database. Serialized follows omit the live cache. See the
+[follow documentation](agy-follow-live.md) for validation costs.
