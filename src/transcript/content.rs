@@ -207,7 +207,9 @@ impl ContentReader<'_> {
     /// the application checkpointed after a complete line. `offset` must be
     /// zero, or follow a newline within the current file. The cursor binds to
     /// the bytes before it like any other edge. A Codex scope comes from the
-    /// first session header, as for `latest`.
+    /// first session header, as for `latest`. Pinned Claude seeks probe up to
+    /// one extra byte budget for the first root before the offset. If this
+    /// cannot establish scope, use a larger budget or poll from the start.
     #[cfg(any(feature = "transcript-codex", feature = "transcript-claude"))]
     pub fn at_line(&self, offset: u64, limits: Limits) -> Result<ContentCursor, Error> {
         self.seek_line(Some(offset), limits)
@@ -217,6 +219,7 @@ impl ContentReader<'_> {
     /// Work is proportional to the unfinished tail, in chunks of at most
     /// `min(limits.bytes, 8192)` bytes. The total can exceed `limits.bytes`.
     /// Codex also checks a bounded first line for session and child scope.
+    /// Pinned Claude seeks check the prefix as for `at_line`.
     #[cfg(any(feature = "transcript-codex", feature = "transcript-claude"))]
     pub fn at_end(&self, limits: Limits) -> Result<ContentCursor, Error> {
         self.seek_line(None, limits)

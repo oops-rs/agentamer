@@ -41,10 +41,9 @@ To resume JSONL content where the application's own checkpoint stopped,
 call `view.at_line(offset, limit)` with a byte offset at a line boundary:
 zero, or just after a newline. The returned forward cursor is the same
 kind `poll` returns, bound to the bytes before it. A Codex scope comes
-from the first session header, as for a reverse seek. Claude records carry
-their session per line and the cursor has none, so open a Claude source
-with `expect_session` before resuming. Lines from another session then
-return SessionMismatch instead of joining the view. For agy use
+from the first session header, as for a reverse seek. For Claude, use
+`expect_session` so the reader can confirm the root before the seek boundary.
+A conflicting main-session ID returns `SessionMismatch`. For agy use
 [`poll_agy`](content-agy.md#following-a-live-database).
 For JSONL, `view.at_end(limit)` seeks to the byte after the last newline,
 or zero if there is none. It scans the unfinished suffix backwards in bounded
@@ -118,9 +117,9 @@ The outer `bytes_read` counts logical input once. See the
   unknown. Without a header, an explicit Codex `expect_session` supplies
   the scope, including on a page of entirely filtered rows. Records with
   a different thread ID are skipped. An incompatible session header still
-  fails validation. Claude carries IDs per record. An isolated reverse page with
-  no root evidence may fail the expected-session check. Reopen from the
-  beginning for stronger history coverage. Sidechain IDs can differ.
+  fails validation. Pinned Claude reads skip the prefix before the first
+  matching main-session record. Later rows may omit the ID and sidechain
+  IDs can differ. See [Claude scope](content-claude.md#session-scope).
   Pinning identity never replaces access control over the whole file.
 * Read [Codex](content-codex.md), [Claude Code](content-claude.md) and
   [Antigravity](content-agy.md) for supported private formats. The evidence

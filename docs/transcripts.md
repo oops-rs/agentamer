@@ -42,7 +42,9 @@ fn inspect(path: &std::path::Path) -> Result<ContextSnapshot, Error> {
 For one full scan use `reader.context_snapshot()?`. To select Claude use
 `Source::claude(path)`. For agy use `Source::agy_database(path)` or
 `Source::agy_home(home, uuid)?` with an absolute home. Pin a known identity
-with `expect_session`. A data event before identity confirmation fails closed.
+with `expect_session`. Pinned Claude reads advance past unidentified
+leading rows without emitting events or recording usage. The first valid
+main-session ID must match. See [Claude scope](content-claude.md#session-scope).
 Inspect the resulting ID even when no events were returned. A source constructor
 selects a decoder, it does not prove compatibility. Check diagnostics before
 using the result. See [Codex](codex-format.md), [Claude](claude-format.md),

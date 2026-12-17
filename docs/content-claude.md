@@ -45,3 +45,20 @@ Synthetic unit tests exercise projection directly. Adding thinking leaves
 visible output unchanged. Adding a second result removes the shared stream
 and exit evidence. Replaying a UUID preserves both positions. These checks
 do not establish coverage of every CLI version or provider extension.
+
+## Session scope
+
+With `expect_session`, metadata, content and joint reads advance over all
+lines before the first valid main-session `sessionId` without projecting
+them. This includes sidechains and lines that cannot be decoded within
+the record limit. These lines consume the physical page budget but cannot
+seed usage, UUID or request history. A page may advance with no events and
+no confirmed session. A conflicting main ID returns `SessionMismatch`.
+After confirmation, ID-less records and sidechains remain eligible.
+
+To avoid assigning a later ID to earlier records, pinned reverse pages,
+`at_line` and `at_end` probe the prefix through the first root or the seek
+boundary, using at most one additional `limits.bytes` window. If neither
+fits, `InvalidLimits` asks the caller to increase that budget or poll
+forward from the beginning. Keep `record_bytes` fixed. Forward polls
+including `poll_both` need no extra prefix scan.

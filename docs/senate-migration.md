@@ -133,8 +133,8 @@ searches and reasoning slots. With this release:
 * **Resumed JSONL search.** After `resume_search` succeeds, set the content
   cursor to `at_line(transcript.offset, limits)` instead of leaving content
   disabled. Positions then stay aligned with the native byte offsets.
-  Open Claude sources with `expect_session`, since the resumed cursor does
-  not carry the session of the lines before it.
+  Open Claude sources with `expect_session` to check the first root before
+  the resume offset and skip any unidentified prefix.
 * **Reasoning slots.** `reasoning_placeholders()` marks each Codex reasoning
   line and Claude thinking block with an empty record at the native index.
   `align` can match by index instead of filtering, but the placeholder has

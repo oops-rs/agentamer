@@ -183,18 +183,23 @@ fn later_session_id_cannot_authorize_earlier_usage() {
     )
     .unwrap();
     let t = Transcript::open(Source::claude(f.path()).expect_session("good")).unwrap();
-    for records in [1, 2] {
-        assert!(matches!(
-            t.poll(
-                &Cursor::default(),
-                Limits {
-                    records,
-                    ..Default::default()
-                }
-            ),
-            Err(Error::SessionMismatch)
-        ));
-    }
+    let limits = Limits {
+        records: 1,
+        ..Default::default()
+    };
+    let first = t.poll(&Cursor::default(), limits).unwrap();
+    assert!(first.events.is_empty() && first.more);
+    assert_eq!(first.next.session_id(), None);
+    let second = t.poll(&first.next, limits).unwrap();
+    assert_eq!(second.next.session_id(), Some("good"));
+    assert_eq!(second.events.len(), 1);
+    assert!(second.events[0].position > 0);
+    assert_eq!(
+        t.poll(&Cursor::default(), Limits::default())
+            .unwrap()
+            .events,
+        second.events
+    );
 }
 
 #[test]

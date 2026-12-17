@@ -215,3 +215,113 @@ fn oversized_drain_recovers_only_a_bounded_prefix() {
     }
     assert_eq!(reverse.records[0], records[0]);
 }
+
+#[cfg(feature = "transcript-claude")]
+#[test]
+fn pinned_claude_skips_only_the_unconfirmed_prefix() {
+    let mut file = NamedTempFile::new().unwrap();
+    let leading = [
+        r#"{"type":"assistant","uuid":"u","requestId":"q","message":{"id":"m","content":"hidden","usage":{"input_tokens":99}}}"#,
+        r#"{"type":"user","isSidechain":true,"sessionId":"other","message":{"content":"child"}}"#,
+        r#"{"type":"summary","summary":"unidentified"}"#,
+    ].join("\n") + "\n";
+    file.write_all(leading.as_bytes()).unwrap();
+    let reader = Transcript::open(Source::claude(file.path()).expect_session("s")).unwrap();
+    let view = reader.content();
+    let limits = Limits::default();
+    let initial = view.poll_both(&BothCursor::default(), limits).unwrap();
+    assert!(initial.metadata.events.is_empty() && initial.content.records.is_empty());
+    assert_eq!(initial.content.next.session_id(), None);
+    assert_eq!(
+        initial.content.next.line_boundary(),
+        Some(leading.len() as u64)
+    );
+    let first = r#"{"type":"user","sessionId":"s","uuid":"u","message":{"content":"own"}}"#;
+    writeln!(file, "{first}").unwrap();
+    let after = file.as_file().metadata().unwrap().len();
+    let trailing = r#"{"type":"user","message":{"content":"after"}}"#;
+    writeln!(file, "{trailing}").unwrap();
+    let saved = serde_json::from_slice(&serde_json::to_vec(&initial.next).unwrap()).unwrap();
+    let page = view.poll_both(&saved, limits).unwrap();
+    assert_eq!(page.metadata.events.len(), 2);
+    assert_eq!(page.metadata.events[0].kind, Kind::Message(Role::User));
+    assert_eq!(page.metadata.events[0].position, leading.len() as u64);
+    assert_eq!(
+        page.metadata.events,
+        reader.poll(&Cursor::default(), limits).unwrap().events
+    );
+    let records = page.content.records;
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].blocks, [Block::Text("own".into())]);
+    assert_eq!(records[1].blocks, [Block::Text("after".into())]);
+    assert_eq!(
+        view.poll(&ContentCursor::default(), limits)
+            .unwrap()
+            .records,
+        records
+    );
+    assert_eq!(view.latest(limits).unwrap().records, records);
+    let one = Limits {
+        records: 1,
+        ..limits
+    };
+    let last = view.latest(one).unwrap();
+    assert_eq!(last.records, records[1..]);
+    let root = view.before(&last.earlier.unwrap(), one).unwrap();
+    assert_eq!(root.records, records[..1]);
+    let earlier = root.earlier.unwrap();
+    assert_eq!(earlier.session_id(), None);
+    assert!(view.before(&earlier, limits).unwrap().records.is_empty());
+    let seek = view.at_line(after, limits).unwrap();
+    assert_eq!(view.poll(&seek, limits).unwrap().records, records[1..]);
+    let unpinned = Transcript::open(Source::claude(file.path())).unwrap();
+    assert!(
+        unpinned
+            .content()
+            .poll(&ContentCursor::default(), limits)
+            .unwrap()
+            .records
+            .len()
+            > 2
+    );
+    let wrong = Transcript::open(Source::claude(file.path()).expect_session("other")).unwrap();
+    assert!(matches!(
+        wrong.content().latest(one),
+        Err(Error::SessionMismatch)
+    ));
+    assert!(matches!(
+        wrong.content().poll_both(&BothCursor::default(), limits),
+        Err(Error::SessionMismatch)
+    ));
+}
+
+#[cfg(feature = "transcript-claude")]
+#[test]
+fn claude_seek_does_not_guess_beyond_the_probe_budget() {
+    let mut file = NamedTempFile::new().unwrap();
+    let row = r#"{"type":"user","message":{"content":"anonymous"}}"#;
+    for _ in 0..4 {
+        writeln!(file, "{row}").unwrap();
+    }
+    let first = r#"{"type":"user","sessionId":"s","message":{"content":"own"}}"#;
+    writeln!(file, "{first}").unwrap();
+    let reader = Transcript::open(Source::claude(file.path()).expect_session("s")).unwrap();
+    let view = reader.content();
+    let limits = Limits {
+        records: 1,
+        bytes: 128,
+        record_bytes: 100,
+    };
+    assert!(matches!(view.latest(limits), Err(Error::InvalidLimits)));
+    assert!(matches!(view.at_end(limits), Err(Error::InvalidLimits)));
+    let mut edge = ContentCursor::default();
+    for _ in 0..4 {
+        let page = view.poll(&edge, limits).unwrap();
+        assert!(page.records.is_empty() && page.more);
+        edge = page.next;
+    }
+    assert_eq!(
+        view.poll(&edge, limits).unwrap().records,
+        view.latest(Limits::default()).unwrap().records
+    );
+}

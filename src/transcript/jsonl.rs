@@ -215,6 +215,12 @@ pub(super) fn project(
     size: u64,
     line: &Line<'_>,
 ) -> Result<bool, Error> {
+    #[cfg(feature = "transcript-claude")]
+    if source.runtime == Runtime::Claude
+        && !claude::confirm_root(source, line, &mut cursor.session)?
+    {
+        return Ok(true);
+    }
     let base = Event {
         runtime: source.runtime,
         position,

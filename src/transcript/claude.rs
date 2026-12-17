@@ -167,6 +167,33 @@ fn tool_result(event: &mut Event, block: &Value, meta: &Value, key: Option<&[u8;
     }
 }
 
+// Run before projection, UUID deduplication and usage correlation. A
+// later root must never authorize earlier rows, even on reverse pages.
+pub(super) fn confirm_root(
+    source: &Source,
+    line: &jsonl::Line<'_>,
+    session: &mut Option<String>,
+) -> Result<bool, Error> {
+    let Some(expected) = source.expected.as_ref() else {
+        return Ok(true);
+    };
+    if session.is_some() {
+        return Ok(true);
+    }
+    let mut event = Event::default();
+    if line.oversized || decode(line, &mut event).is_err() || event.sidechain {
+        return Ok(false);
+    }
+    let Some(id) = event.session_id else {
+        return Ok(false);
+    };
+    if &id != expected {
+        return Err(Error::SessionMismatch);
+    }
+    *session = Some(id);
+    Ok(true)
+}
+
 fn decode<'a>(line: &'a jsonl::Line<'_>, base: &mut Event) -> Result<&'a Value, Diagnostic> {
     let record = line.value(line.raw())?;
     if !record["isSidechain"].is_null() && !record["isSidechain"].is_boolean() {

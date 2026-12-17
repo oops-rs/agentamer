@@ -27,6 +27,8 @@ pub(super) struct JsonState {
 #[derive(Default)]
 struct Identity {
     blocks: usize,
+    // A pinned Claude root applies only from its own physical line.
+    root: Option<u64>,
     session: Option<String>,
     child: bool,
     reasoning: Reasoning,
@@ -41,6 +43,18 @@ impl Identity {
         size: u64,
         out: &mut Vec<ContentRecord>,
     ) -> Result<(), Error> {
+        #[cfg(feature = "transcript-claude")]
+        if source.runtime == Runtime::Claude && source.expected.is_some() {
+            if self.root.is_some_and(|start| position < start) {
+                return Ok(());
+            }
+            if self.session.is_none() {
+                if !claude::confirm_root(source, line, &mut self.session)? {
+                    return Ok(());
+                }
+                self.root = Some(position);
+            }
+        }
         let base = Event {
             runtime: source.runtime,
             position,
@@ -132,7 +146,11 @@ impl Identity {
     ) -> Result<ContentCursor, Error> {
         let anchor = jsonl::anchor(file, offset)?;
         Ok(ContentCursor {
-            session: self.session.clone(),
+            session: if self.root.is_some_and(|start| offset <= start) {
+                None
+            } else {
+                self.session.clone()
+            },
             json: Some(JsonState {
                 offset,
                 cut,
@@ -270,6 +288,47 @@ impl Backward<'_> {
     }
 }
 
+// Seek from the left for the first identified Claude root. A backward
+// traversal cannot use an ID to its right as proof for an anonymous row.
+// Limit the extra work to one byte budget, even on an unidentified file.
+#[cfg(feature = "transcript-claude")]
+fn claude_root(
+    file: &mut fs::File,
+    source: &Source,
+    meta: &fs::Metadata,
+    limits: Limits,
+    edge: u64,
+    identity: &mut Identity,
+) -> Result<u64, Error> {
+    if source.runtime != Runtime::Claude || source.expected.is_none() || edge == 0 {
+        return Ok(0);
+    }
+    identity.session = None;
+    let scan = jsonl::scan(
+        file,
+        meta,
+        0,
+        None,
+        Limits {
+            records: usize::MAX,
+            bytes: edge.min(limits.bytes as u64) as usize,
+            ..limits
+        },
+        |position, _, raw, oversized| {
+            let line = jsonl::Line::physical(raw, oversized, source);
+            if claude::confirm_root(source, &line, &mut identity.session)? {
+                identity.root = Some(position);
+                return Ok(false);
+            }
+            Ok(true)
+        },
+    )?;
+    if identity.root.is_none() && scan.more && scan.offset < edge {
+        return Err(Error::InvalidLimits);
+    }
+    Ok(scan.bytes_read)
+}
+
 // Only the first complete header can establish inherited thread identity
 // on a cold Codex seek. Never walk all preceding turns looking for context.
 fn header(
@@ -357,6 +416,8 @@ pub(super) fn json_at(
             return Err(Error::InvalidCursor);
         }
         header(&mut file, source, &meta, limits, &mut identity)?;
+        #[cfg(feature = "transcript-claude")]
+        claude_root(&mut file, source, &meta, limits, offset, &mut identity)?;
     }
     let cursor = identity.edge(&mut file, &meta, offset, Cut::Boundary)?;
     let after = file.metadata().map_err(|_| Error::Io)?;
@@ -421,6 +482,10 @@ pub(super) fn json_page(
                 return Err(Error::InvalidCursor);
             }
         }
+    }
+    #[cfg(feature = "transcript-claude")]
+    if reverse {
+        page.bytes_read += claude_root(&mut file, source, &meta, limits, edge, &mut identity)?;
     }
     let locating = matches!(cut, Cut::Tail(_));
     let backwards = reverse || locating;
