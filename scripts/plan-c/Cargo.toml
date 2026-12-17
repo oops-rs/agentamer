@@ -1,0 +1,15 @@
+[package]
+name = "plan-c-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[features]
+joint = []
+
+[dependencies]
+agentamer = { path = "../..", default-features = false, features = ["transcript-codex", "transcript-claude", "transcript-agy", "transcript-content"] }
+libc = "0.2"
+serde_json = "1"
