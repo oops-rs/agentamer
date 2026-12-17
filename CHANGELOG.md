@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
 
+- Preserved the 0.3.0 default agy content cursor layout, including positional
+  serialization. See the [upgrade notes](docs/compatibility.md#upgrading-from-030).
 - Added opt-in bounded agy step checks and revalidation of retained content
   windows. The default remains two steps. A width change requires a rebuild.
 - Exposed agy step activity, typed command working directories and a Serde
@@ -10,7 +12,7 @@
 - Documented the need to rebuild potentially misclassified Codex 0.2
   checkpoints and the distinction between physical positions and UI numbering.
 
-## 0.3.0 (local release candidate)
+## 0.3.0
 
 - Added explicit content pages for selected Codex, Claude and agy sources.
   Combine `transcript-content` with a reader. Existing metadata consumers

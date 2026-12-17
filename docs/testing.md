@@ -123,7 +123,7 @@ For integrated measurements and the full publication sequence see
 [release review](release-review.md), [resource ablation](rc-perf.md) and
 [registry compatibility](rc-compatibility.md).
 
-## Content feature (0.3.0)
+## Content feature (0.3.x)
 
 Run `bash scripts/check-features.sh`, then `cargo test --locked --all-features`
 and the packaged consumer. The content-specific checks use only synthetic
@@ -132,5 +132,11 @@ files and an in-process SQLite writer. See [paging](content.md) and
 for the separate benchmark workspace. The published library has no build
 dependency on it.
 
-For the 0.3.0 local candidate use the [synthetic acceptance gates](acceptance-030.md).
-Older release and installed-agent procedures remain separate.
+For the 0.3 series use the [synthetic acceptance gates](acceptance-030.md).
+The [registry comparison](compat-030.md) requires cached 0.2.0 and 0.3.0
+archives. Run `bash scripts/check-agy-cursors.sh` to exchange default JSON
+and positional cursors with 0.3.0. This offline probe requires cached
+bincode 1.3.3 only in its disposable consumer. To test the unpacked archive
+instead of the checkout pass `target/package/agentamer-0.3.1` as its argument.
+Use only synthetic bytes. See [agy reconciliation](agy-reconciliation.md)
+for the mutation controls. Installed-agent probes remain separate.

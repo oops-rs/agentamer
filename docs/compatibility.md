@@ -1,6 +1,6 @@
 # Compatibility
 
-Agentamer 0.3.0 uses Rust 2024 and has an MSRV of 1.95. The locked graph
+Agentamer 0.3.1 uses Rust 2024 and has an MSRV of 1.95. The locked graph
 is checked with Rust 1.95.0. Use a Tokio runtime with I/O and time enabled
 for PTY sessions and async harness operations.
 
@@ -74,3 +74,27 @@ with the unpacked local package. See [acceptance](acceptance-030.md) and
 [application evidence](rc-evidence.md). The new content view is opt-in and
 its tests use synthetic inputs. Runtime versions in the format notes are
 historical evidence. Native operation still depends on the actual writer.
+
+## Upgrading from 0.3.0
+
+The existing 0.3 Cargo range includes 0.3.1. Update an exact pin explicitly.
+Default features, normal dependencies and Rust 1.95 are unchanged. For an
+existing lockfile run `cargo update -p agentamer --precise 0.3.1`.
+
+- The default agy step window and content cursor layout remain unchanged.
+  Persist trusted cursors with the same feature set and serialization format.
+  The standalone binary probe checks agy content cursors in both directions.
+  It does not establish compatibility across arbitrary Serde formats or
+  changes to the enabled readers.
+- [Wider agy windows](content-agy.md#choosing-a-step-window) require fresh
+  cursors and separate rebuilds of any stored projections. Only retained
+  windows can be checked later. Old edits can escape a rolling window.
+- Consumers of content may see an additional working-directory block for
+  an agy command, a Claude leaf ID and more specific summary origins.
+  Match block variants rather than relying on fixed array lengths. Use
+  physical positions, scope tool IDs by branch and choose the leaf in
+  the application. Neither summary variant counts as a new compaction.
+- If earlier output is cached, replay the affected content to fill new
+  fields. Existing 0.3.0 metadata readers need no rebuild just for this
+  patch. [Older 0.2 checkpoints](content-codex.md#upgrading-codex-metadata-checkpoints)
+  may already contain misclassified child usage.

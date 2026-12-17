@@ -13,12 +13,12 @@ Add Agentamer to `Cargo.toml`. Rust 1.95 or later is required.
 
 ```toml
 [dependencies]
-agentamer = "0.3.0"
+agentamer = "0.3.1"
 tokio = { version = "1", features = ["rt", "macros", "time", "io-util", "net"] }
 ```
 
 For synchronous process inspection alone, use
-`agentamer = { version = "0.3.0", default-features = false, features = ["process"] }`.
+`agentamer = { version = "0.3.1", default-features = false, features = ["process"] }`.
 Agentamer does not install agent executables.
 
 ## 3. Quick Start
@@ -212,4 +212,6 @@ Enable `transcript-codex`, `transcript-claude` or `transcript-agy` with
 defaults disabled to observe selected files without launching an agent.
 See [incremental reading and usage semantics](docs/transcripts.md).
 For sensitive message and tool data see [opt-in content](docs/content.md).
-Existing observations remain metadata-only.
+Existing observations remain metadata-only. For mutable agy steps, choose
+a [verification window](docs/content-agy.md#choosing-a-step-window) before
+opening the source. The default remains two steps.

@@ -1,9 +1,9 @@
-# Agentamer 0.3.0 local acceptance
+# Agentamer 0.3 series local acceptance
 
-This candidate adds opt-in native content without changing the default
-runtime. The manifest uses 0.3.0 for packaging tests. It makes no claim
-that a 0.3.0 registry release exists. The historical 0.2 review, CI
-results and real harness probes describe that version only.
+Agentamer 0.3.0 added opt-in native content without changing the default
+runtime. The 0.3.1 gates below compare the patch with both published
+baselines. The historical 0.2 review, CI results and real harness probes
+describe that version only.
 
 See [reader acceleration](transcript-acceleration.md) for the subsequent
 SIMD and hardware SHA compatibility gates.
@@ -35,8 +35,9 @@ cargo +1.95.0 check --locked --offline --all-features --all-targets
 CARGO_NET_OFFLINE=true bash scripts/check-features.sh
 cargo package --offline --locked
 bash scripts/test-package-consumer.sh
-python3 scripts/check-030-compat.py target/package/agentamer-0.3.0.crate
-RUSTUP_TOOLCHAIN=1.95.0 python3 scripts/check-030-compat.py target/package/agentamer-0.3.0.crate
+bash scripts/check-agy-cursors.sh target/package/agentamer-0.3.1
+python3 scripts/check-030-compat.py target/package/agentamer-0.3.1.crate
+RUSTUP_TOOLCHAIN=1.95.0 python3 scripts/check-030-compat.py target/package/agentamer-0.3.1.crate
 ```
 
 For a separate downstream compilation check, export the pinned Senate

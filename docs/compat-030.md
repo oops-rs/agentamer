@@ -45,12 +45,12 @@ From this checkout with Python 3.12+, a trusted archive built from the clean cur
 Cargo cache, run
 
 ```sh
-python3 scripts/check-030-compat.py target/package/agentamer-0.3.0.crate
+python3 scripts/check-030-compat.py target/package/agentamer-0.3.1.crate
 ```
 
-The temporary host resolves exact registry 0.2.0 offline, checks the
-lockfile checksum against Senate's pin, then switches to the unpacked
-archive. A second path dependency enables content in the last run.
+The temporary host resolves exact registry 0.2.0 and 0.3.0 offline, checks
+their pinned checksums, then switches to the unpacked archive. The patch
+must match the 0.3.0 normal and build graphs. A second path dependency enables content in the last run.
 All runs exercise native ID checks, a Codex command hash, ACP configuration
 and the spawn symbol without starting a child agent.
 

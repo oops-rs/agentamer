@@ -49,7 +49,9 @@ Setup and cursor serialization are outside timing.
 The script alternates ordering, warms up twice and emits 41 samples per
 cell. The table gives median / nearest-rank p95 microseconds. Width is
 the number of step rows retained per edge. The control uses two.
-The measured candidate has the production sources of e331037.
+These measurements describe e331037. The final 0.3.1 cursor keeps
+the predecessor index inside its existing sequence for positional
+compatibility. Serialized sizes below refer to the measured candidate.
 
 | Steps × text | Build / width | Idle | One append | Early audit |
 | --- | --- | ---: | ---: | ---: |
