@@ -1,5 +1,7 @@
 # Plan C transcript measurements
 
+See the [large pending step benchmark](churn.md) for the overflow cache revision.
+
 ## Findings
 
 On integrated candidate `e797c6c`, joint reads matched all ordered events and content records from paired reads across the nine runtime/size combinations. At 10,000 messages, joint scans roughly halved syscall bytes. Warm median time fell from 55.77 to 38.22 ms for agy, 32.36 to 21.67 ms for Claude and 42.92 to 24.27 ms for Codex. Joint peak RSS increased by 0.36–0.62 MB at this size.

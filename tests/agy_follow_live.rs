@@ -155,3 +155,45 @@ fn replacing_main_bytes_without_a_sqlite_commit_invalidates_cached_shapes() {
         Err(Error::Reset)
     ));
 }
+
+#[test]
+fn settled_overflow_format_change_after_pending_page_reuse_resets() {
+    for through in [None, Some(394)] {
+        let (_dir, db, reader) = fixture(9000);
+        db.execute_batch(
+            "UPDATE steps SET step_format=3 WHERE idx=42;
+             UPDATE steps SET status=1 WHERE idx>=360;",
+        )
+        .unwrap();
+        let view = reader.content();
+        let mut state = drain(&view);
+        if through.is_some() {
+            db.execute_batch(
+                "INSERT INTO steps(idx,step_type,status,step_format,step_payload)
+                              VALUES(400,15,3,0,zeroblob(9000))",
+            )
+            .unwrap();
+        }
+        for size in [13000, 6000] {
+            for idx in (360..400).step_by(2) {
+                db.execute(
+                    "UPDATE steps SET step_payload=zeroblob(?1) WHERE idx=?2",
+                    [size, idx],
+                )
+                .unwrap();
+                let page = view.poll_agy(&state, through, Limits::default()).unwrap();
+                assert_eq!(page.revised, 1);
+                assert_eq!(page.records[0].event.position, idx as u64 * 2);
+                state = page.next;
+            }
+        }
+        // Both values use one byte. The format follows the large blob, so
+        // SQLite can change just the overflow page and leave its leaf intact.
+        db.execute_batch("UPDATE steps SET step_format=4 WHERE idx=42")
+            .unwrap();
+        assert!(matches!(
+            view.poll_agy(&state, through, Limits::default()),
+            Err(Error::Reset)
+        ));
+    }
+}

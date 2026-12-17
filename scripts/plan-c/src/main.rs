@@ -185,10 +185,19 @@ fn main() {
         if op == "restart" {
             cursor = serde_json::from_slice(&serde_json::to_vec(&cursor).unwrap()).unwrap();
         }
-        println!("ready");
-        io::stdout().flush().unwrap();
-        assert!(io::stdin().read_line(&mut String::new()).unwrap() > 0);
     }
+    let repeats = if op == "churn" { 40 } else { 1 };
+    for _ in 0..repeats {
+        if !matches!(op, "catchup" | "joint" | "pair") {
+            println!("ready");
+            io::stdout().flush().unwrap();
+            assert!(io::stdin().read_line(&mut String::new()).unwrap() > 0);
+        }
+        measure(&reader, &mut cursor, path, op);
+    }
+}
+
+fn measure(reader: &Transcript, cursor: &mut AgyFollow, path: &str, op: &str) {
     let path = CString::new(path.as_bytes()).unwrap();
     let mut counts = Counts::default();
     type Phase = unsafe extern "C" fn(*mut Counts, *const libc::c_char);
@@ -203,10 +212,10 @@ fn main() {
         unsafe { mark(&mut counts, path.as_ptr()) }
     }
     let scan = match op {
-        "pair" => pair(&reader),
+        "pair" => pair(reader),
         #[cfg(feature = "joint")]
-        "joint" => joint(&reader),
-        _ => follow(&reader, &mut cursor),
+        "joint" => joint(reader),
+        _ => follow(reader, cursor),
     };
     if let Some(mark) = phase {
         unsafe { mark(std::ptr::null_mut(), std::ptr::null()) }

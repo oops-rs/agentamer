@@ -76,7 +76,47 @@ def sample(path, runtime, op, n, db, counted):
     return worker(path, runtime, op, n, db, counted)
 
 
+def churn(path, n, db, counted):
+    # Keep one live follow and one WAL epoch through all forty commits.
+    ids = range(n - 20, n)
+
+    def rewrite(indices, size):
+        blob = planner("x" * size).replace(b"\x20\x03", b"\x20\x01", 1)
+        db.executemany("UPDATE steps SET status=1,step_payload=? WHERE idx=?",
+                       ((blob, i) for i in indices))
+        db.commit()
+
+    rewrite(ids, 9000)
+    source = path.stat().st_size
+    wal = Path(str(path) + "-wal").stat().st_size
+    env = os.environ.copy()
+    if counted:
+        env["DYLD_INSERT_LIBRARIES"] = str(LIB)
+    samples = []
+    with subprocess.Popen([BIN, path, "agy", "churn", str(n)], text=True, env=env,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        for size in (13000, 6000):
+            for idx in ids:
+                assert proc.stdout.readline().strip() == "ready"
+                rewrite([idx], size)
+                print("", file=proc.stdin, flush=True)
+                row = json.loads(proc.stdout.readline())
+                assert row["counted"] == counted and not row["reset"], row
+                assert row["records"] == row["pages"] == 1 and row["text"] == size, row
+                samples.append(row)
+        assert proc.wait() == 0
+    result = {k: sum(r[k] for r in samples) for k in
+              ("reads", "bytes", "allocations", "requested", "logical", "pages",
+               "records", "text", "events", "wall_ns", "cpu_us")}
+    return dict(result, source=source, wal=wal, reset=False,
+                peak_delta=max(r["peak_delta"] for r in samples),
+                rss=max(r["rss"] for r in samples),
+                poll_bytes=[r["bytes"] for r in samples])
+
+
 def worker(path, runtime, op, n, db, counted):
+    if op == "churn":
+        return churn(path, n, db, counted)
     source = path.stat().st_size
     wal = Path(str(path) + "-wal")
     wal_size = wal.stat().st_size if wal.exists() else 0
@@ -125,7 +165,8 @@ def measure(path, runtime, op, n, db, repeats):
     for key in ("records", "events", "text", "reset", "logical", "pages"):
         assert all(row[key] == measured[key] for row in warm)
     wall = sorted(row["wall_ns"] for row in warm)
-    return dict(runtime=runtime, op=op, steps=n, source=measured["source"], wal=measured["wal"],
+    return dict(**({"poll_bytes": measured["poll_bytes"]} if op == "wal-churn" else {}),
+                runtime=runtime, op=op, steps=n, source=measured["source"], wal=measured["wal"],
                 counters={k: measured[k] for k in ("reads", "bytes", "allocations", "requested",
                           "peak_delta", "logical", "pages", "events", "records", "text", "reset")},
                 warm=[[r["wall_ns"], r["cpu_us"], r["rss"]] for r in warm], p50_ns=statistics.median(wall),
@@ -149,6 +190,7 @@ def check_reads():
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--joint", action="store_true")
+    parser.add_argument("--churn", action="store_true", help="measure only large pending step rewrites")
     parser.add_argument("--sizes", nargs="+", type=int, default=[240, 2000, 10000])
     parser.add_argument("--runs", type=int, default=10)
     parser.add_argument("output", type=Path)
@@ -169,6 +211,12 @@ def main():
                   source_tree=subprocess.check_output(["git", "rev-parse", "HEAD:src"],
                                                       cwd=HERE, text=True).strip())
     for n in args.sizes:
+        if args.churn:
+            assert n >= 20
+            row = measure(None, "agy", "wal-churn", n, None, args.runs)
+            rows.append(row)
+            print(n, "wal-churn", row["counters"]["bytes"], row["p50_ns"], flush=True)
+            continue
         for runtime in ("agy", "claude", "codex"):
             with tempfile.TemporaryDirectory() as folder:
                 path = Path(folder).resolve() / ("input.db" if runtime == "agy" else "input.jsonl")
