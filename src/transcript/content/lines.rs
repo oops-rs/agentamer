@@ -37,7 +37,7 @@ impl Identity {
         &mut self,
         source: &Source,
         position: u64,
-        line: Option<&jsonl::Line<'_>>,
+        line: &jsonl::Line<'_>,
         size: u64,
         out: &mut Vec<ContentRecord>,
     ) -> Result<(), Error> {
@@ -53,7 +53,7 @@ impl Identity {
             ..Event::default()
         };
         let begin = out.len();
-        let result = if let Some(line) = line {
+        let result = if !line.oversized {
             match source.runtime {
                 #[cfg(feature = "transcript-codex")]
                 Runtime::Codex => codex::project(
@@ -91,6 +91,7 @@ impl Identity {
         for (index, record) in out[begin..].iter_mut().enumerate() {
             self.blocks += record.blocks.len();
             let e = &mut record.event;
+            line.annotate(e);
             e.position = position;
             e.index = index as u32;
             if source.runtime == Runtime::Codex || !e.sidechain {
@@ -115,6 +116,9 @@ impl Identity {
             {
                 return Err(Error::SessionMismatch);
             }
+        }
+        if source.runtime == Runtime::Codex && self.session.is_none() {
+            self.session.clone_from(&source.expected);
         }
         Ok(())
     }
@@ -169,6 +173,7 @@ impl Backward<'_> {
         let floor = edge.saturating_sub(self.limits.bytes as u64);
         let mut chunk = vec![0; self.limits.bytes.min(32768)];
         let mut joined = Vec::new();
+        let mut prefix = Vec::new();
         let mut right = edge;
         let mut count = 0;
         'read: loop {
@@ -210,10 +215,15 @@ impl Backward<'_> {
                     };
                     let records = &mut self.page.records;
                     let first = records.len();
-                    let line =
-                        line.map(|bytes| jsonl::Line::new(bytes, self.source.expected.as_ref()));
+                    let line = match line {
+                        Some(raw) => jsonl::Line::physical(raw, false, self.source),
+                        None => {
+                            jsonl::read_prefix(file, pos, size, &mut prefix)?;
+                            jsonl::Line::physical(&prefix, true, self.source)
+                        }
+                    };
                     self.identity
-                        .project(self.source, pos, line.as_ref(), size, records)?;
+                        .project(self.source, pos, &line, size, records)?;
                     // Each group is kept whole, including multi-block results.
                     records[first..].reverse();
                     joined.clear();
@@ -282,9 +292,9 @@ fn header(
             bytes: limits.bytes.min(limits.record_bytes + 1),
             ..limits
         },
-        |pos, size, line| {
-            let line = line.map(|bytes| jsonl::Line::new(bytes, source.expected.as_ref()));
-            identity.project(source, pos, line.as_ref(), size, &mut Vec::new())?;
+        |pos, size, line, oversized| {
+            let line = jsonl::Line::physical(line, oversized, source);
+            identity.project(source, pos, &line, size, &mut Vec::new())?;
             Ok(false)
         },
     )?;
@@ -434,8 +444,8 @@ pub(super) fn json_page(
             edge,
             skipping,
             limits,
-            |pos, size, payload| {
-                let line = payload.map(|bytes| jsonl::Line::new(bytes, source.expected.as_ref()));
+            |pos, size, payload, oversized| {
+                let line = jsonl::Line::physical(payload, oversized, source);
                 let mut more = true;
                 if let Some(batch) = joint.as_deref_mut() {
                     more = jsonl::project(
@@ -444,10 +454,10 @@ pub(super) fn json_page(
                         &mut batch.events,
                         pos,
                         size,
-                        line.as_ref(),
+                        &line,
                     )?;
                 }
-                identity.project(source, pos, line.as_ref(), size, &mut page.records)?;
+                identity.project(source, pos, &line, size, &mut page.records)?;
                 Ok(more && page.records.len() < 65536 && identity.blocks < PAGE_BLOCKS)
             },
         )?;

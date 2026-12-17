@@ -1,5 +1,6 @@
 //! Append-only JSONL. An unterminated line is never committed.
 use super::*;
+mod prefix;
 use serde_json::Value;
 use std::cell::OnceCell;
 
@@ -7,6 +8,7 @@ use std::cell::OnceCell;
 // mutate the decoded tree or inherit the other's replay decisions.
 pub(super) struct Line<'a> {
     raw: &'a [u8],
+    pub oversized: bool,
     value: OnceCell<Result<Value, Diagnostic>>,
     #[cfg(feature = "transcript-codex")]
     pub expected: Option<&'a String>,
@@ -17,11 +19,23 @@ impl<'a> Line<'a> {
     pub fn new(raw: &'a [u8], _expected: Option<&'a String>) -> Self {
         Self {
             raw,
+            oversized: false,
             value: OnceCell::new(),
             #[cfg(feature = "transcript-codex")]
             expected: _expected,
             #[cfg(feature = "transcript-codex")]
             envelope: OnceCell::new(),
+        }
+    }
+    pub fn physical(raw: &'a [u8], oversized: bool, source: &'a Source) -> Self {
+        Self {
+            oversized,
+            ..Self::new(raw, source.expected.as_ref())
+        }
+    }
+    pub fn annotate(&self, event: &mut Event) {
+        if event.kind == Kind::Diagnostic(Diagnostic::Oversized) {
+            prefix::annotate(event, self.raw)
         }
     }
     pub fn raw(&self) -> &'a [u8] {
@@ -85,15 +99,29 @@ pub(super) struct Progress {
     pub more: bool,
 }
 
-// Only newline-terminated records are passed to emit. None denotes an
-// oversized record, drained without storing its contents across calls.
+// The only reread is the bounded prefix of an oversized record whose
+// beginning fell in another page. Never store payload fragments in cursors.
+pub(super) fn read_prefix(
+    file: &mut fs::File,
+    position: u64,
+    size: u64,
+    data: &mut Vec<u8>,
+) -> Result<(), Error> {
+    data.resize(size.min(prefix::BUDGET as u64) as usize, 0);
+    file.seek(SeekFrom::Start(position))
+        .map_err(|_| Error::Io)?;
+    file.read_exact(data).map_err(|_| Error::Reset)
+}
+
+// Only newline-terminated records are passed to emit. Oversized records
+// supply their prefix for best-effort tool identity, never for projection.
 pub(super) fn scan(
     file: &mut fs::File,
     meta: &fs::Metadata,
     offset: u64,
     skipping: Option<u64>,
     limits: Limits,
-    mut emit: impl FnMut(u64, u64, Option<&[u8]>) -> Result<bool, Error>,
+    mut emit: impl FnMut(u64, u64, &[u8], bool) -> Result<bool, Error>,
 ) -> Result<Progress, Error> {
     let mut progress = Progress {
         offset,
@@ -121,12 +149,14 @@ pub(super) fn scan(
             }
             let newline = memchr::memchr(b'\n', buf);
             let len = newline.unwrap_or(buf.len());
+            if progress.skipping.is_none() && line.len() + len > limits.record_bytes {
+                progress.skipping = Some(start);
+                line.truncate(prefix::BUDGET);
+            }
             if progress.skipping.is_none() {
-                if line.len() + len > limits.record_bytes {
-                    progress.skipping = Some(start)
-                } else {
-                    line.extend_from_slice(&buf[..len]);
-                }
+                line.extend_from_slice(&buf[..len]);
+            } else if progress.skipping == Some(start) && line.len() < prefix::BUDGET {
+                line.extend_from_slice(&buf[..len.min(prefix::BUDGET - line.len())]);
             }
             let consumed = len + usize::from(newline.is_some());
             reader.consume(consumed);
@@ -148,12 +178,16 @@ pub(super) fn scan(
         progress.offset = offset + progress.bytes_read;
 
         let position = progress.skipping.unwrap_or(start);
-        let payload = progress
-            .skipping
-            .take()
-            .is_none()
-            .then_some(line.as_slice());
-        if !emit(position, progress.offset - position - 1, payload)? {
+        let size = progress.offset - position - 1;
+        let oversized = progress.skipping.take().is_some();
+        if position < offset {
+            // Restore the underlying position past any unread buffered data.
+            let end = offset + budget - reader.get_ref().limit();
+            let file = reader.get_mut().get_mut();
+            read_prefix(file, position, size, &mut line)?;
+            file.seek(SeekFrom::Start(end)).map_err(|_| Error::Io)?;
+        }
+        if !emit(position, size, &line, oversized)? {
             break;
         }
     }
@@ -179,7 +213,7 @@ pub(super) fn project(
     out: &mut Vec<Event>,
     position: u64,
     size: u64,
-    line: Option<&Line<'_>>,
+    line: &Line<'_>,
 ) -> Result<bool, Error> {
     let base = Event {
         runtime: source.runtime,
@@ -189,7 +223,7 @@ pub(super) fn project(
     };
 
     let before = out.len();
-    let result = if let Some(line) = line {
+    let result = if !line.oversized {
         match source.runtime {
             #[cfg(feature = "transcript-codex")]
             Runtime::Codex => codex::parse(
@@ -221,8 +255,14 @@ pub(super) fn project(
         });
     }
     for (index, event) in out[before..].iter_mut().enumerate() {
+        line.annotate(event);
         event.index = index as u32;
         cursor.identify(source, event)?;
+    }
+    // A page may consist entirely of filtered foreign rows. Its continuation
+    // still belongs to the caller's scope.
+    if source.runtime == Runtime::Codex && cursor.session.is_none() {
+        cursor.session.clone_from(&source.expected);
     }
     Ok(out.len() < 65536)
 }
@@ -273,16 +313,9 @@ pub(super) fn poll(source: &Source, limits: Limits, batch: &mut Batch) -> Result
         offset,
         state.skipping,
         limits,
-        |position, size, payload| {
-            let line = payload.map(|bytes| Line::new(bytes, source.expected.as_ref()));
-            project(
-                source,
-                cursor,
-                &mut batch.events,
-                position,
-                size,
-                line.as_ref(),
-            )
+        |position, size, payload, oversized| {
+            let line = Line::physical(payload, oversized, source);
+            project(source, cursor, &mut batch.events, position, size, &line)
         },
     )?;
     state.offset = progress.offset;
