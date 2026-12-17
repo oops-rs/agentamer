@@ -248,3 +248,31 @@ fn audit_retained_edges_without_replaying_or_reading_later_steps() {
         assert_eq!(serde_json::to_vec(&cursor).unwrap(), saved);
     }
 }
+
+#[cfg(feature = "transcript-content")]
+#[test]
+fn extended_windows_reject_insertions_between_full_pages() {
+    for (width, count) in [(3, 3), (4, 3)] {
+        for idx in [1, 17] {
+            let (_dir, db, source) = db(6);
+            let t = Transcript::open(source.agy_step_window(width)).unwrap();
+            let r = t.content();
+            let first = r.poll(&ContentCursor::default(), limit(count)).unwrap();
+            let second = r.poll(&first.next, limit(count)).unwrap();
+            let last = r.latest(limit(count)).unwrap();
+            let earlier = r
+                .before(last.earlier.as_ref().unwrap(), limit(count))
+                .unwrap();
+            put(&db, idx, 3, b'x');
+            let check = |cursor| r.verify_agy_steps(cursor, limit(count));
+            for edge in if idx == 1 {
+                [&first.next, &earlier.next]
+            } else {
+                [&second.next, &last.next]
+            } {
+                assert_eq!(check(edge), Err(Error::Reset));
+            }
+            assert_eq!(r.latest(limit(10)).unwrap().records.len(), 7);
+        }
+    }
+}

@@ -5,6 +5,24 @@ pub(in crate::transcript) struct ContentState {
     identity: (String, String),
     tail: Tail,
     before: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    predecessor: Option<i64>,
+}
+
+// A full window alone cannot see an insertion just before its first
+// mark. Extended edges also bind the adjacent gap with an index-only seek.
+// A short window already observes the start of the table in verify().
+fn predecessor(db: &Connection, tail: &Tail, width: usize) -> Result<Option<i64>, Error> {
+    if width == 2 || tail.0.len() < width {
+        return Ok(None);
+    }
+    let first = tail.0.front().ok_or(Error::InvalidCursor)?;
+    db.query_row(
+        "SELECT max(idx) FROM steps WHERE idx<?1",
+        [first.0],
+        |row| row.get(0),
+    )
+    .map_err(sql)
 }
 
 fn check_edge(
@@ -24,6 +42,9 @@ fn check_edge(
             return Err(Error::Reset);
         }
         verify(tx, STEPS, &state.tail, source.step_window, limits, batch)?;
+        if state.predecessor != predecessor(tx, &state.tail, source.step_window)? {
+            return Err(Error::Reset);
+        }
     }
     Ok(id)
 }
@@ -128,15 +149,16 @@ pub(in crate::transcript) fn content_page(
         }
     }
     let high = edges.back().map_or(left, |row| row.idx);
-    let edge = |tail, before| {
+    let edge = |tail, before| -> Result<ContentCursor, Error> {
         let mut result = cursor.clone();
         result.session = Some(id.0.clone());
         result.agy = Some(ContentState {
             identity: id.clone(),
+            predecessor: predecessor(&tx, &tail, width)?,
             tail,
             before,
         });
-        result
+        Ok(result)
     };
     let more = tx
         .query_row(
@@ -163,13 +185,15 @@ pub(in crate::transcript) fn content_page(
         }
         let has_earlier = !previous.0.is_empty();
         previous.push(first, width);
-        let earlier = has_earlier.then(|| edge(previous.clone(), true));
+        let earlier = has_earlier
+            .then(|| edge(previous.clone(), true))
+            .transpose()?;
         for mark in marks {
             previous.push(mark, width);
         }
-        (edge(previous, false), earlier)
+        (edge(previous, false)?, earlier)
     } else if cursor.version == 0 {
-        (edge(Tail::default(), false), None)
+        (edge(Tail::default(), false)?, None)
     } else {
         (cursor.clone(), (left >= 0).then(|| cursor.clone()))
     };
