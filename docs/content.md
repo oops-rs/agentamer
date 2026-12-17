@@ -37,6 +37,12 @@ fn inspect(path: &std::path::Path) -> Result<ContentCursor, Error> {
 ```
 
 For historical replay use `view.poll(&ContentCursor::default(), limit)`.
+To resume JSONL content where the application's own checkpoint stopped,
+call `view.at_line(offset, limit)` with a byte offset at a line boundary:
+zero, or just after a newline. The returned forward cursor is the same
+kind `poll` returns, bound to the bytes before it. A Codex scope comes
+from the first session header, as for a reverse seek. For agy use
+[`poll_agy`](content-agy.md#following-a-live-database).
 For live reads use the last committed forward cursor. Process one bounded
 page, persist the cursor atomically with application changes, then poll
 again while more is true. When caught up, wait for the host's next refresh.
@@ -130,7 +136,12 @@ different pages is not a single frozen snapshot.
 
 Only caller-selected sources are opened. Attachment references, commands
 and diffs are inert untrusted data. Hidden reasoning, embedded media bytes
-and replacement histories are excluded. No network, telemetry, transcript
+and replacement histories are excluded. To keep native numbering without
+the text, `view.reasoning_placeholders()` adds an empty `Kind::Reasoning`
+record at each Codex reasoning line and Claude thinking or redacted
+thinking block, with its usual position and index. It has no blocks,
+size, fingerprint or status. agy keeps its fixed two indexes per step
+and has no placeholder. No network, telemetry, transcript
 writes, automatic indexing or durable storage is provided. SQLite can
 create or coordinate WAL sidecars even on read-only connections. Use a
 trusted directory and a consistent isolated copy if even sidecar creation

@@ -81,3 +81,37 @@ after. These were separate trials on a shared machine. Small latency
 differences are noisy. No physical disk, cold-cache or memory attribution
 is implied. Wide rows show why the default remains two. Enable more
 coverage deliberately, and budget for every retained edge you check.
+
+## Following a live database
+
+[`poll_agy`](content-agy.md#following-a-live-database) replaces both a
+rescan from the first step and a window check. Each fixture is a WAL
+database of completed user steps with 4,096-byte prompts, with a writer
+holding its connection. Each round commits one step, then times one
+consumer call per mode and checks it returned the new step. A row shows
+the mean of 20 rounds after a warm-up run. Setup, the initial read and
+the write are outside timing. Bytes are `bytes_read` per append.
+
+```sh
+cargo test --release --locked --offline --no-default-features \
+  --features transcript-agy,transcript-content \
+  --test agy_follow_bench -- --ignored --nocapture
+```
+
+| Prior steps | Mode | 0.3.1 µs | Candidate µs | Bytes per append |
+| ---: | --- | ---: | ---: | ---: |
+| 500 | Rescan from the first step, 64-step pages | 1,742 | 1,774 | 2,158,457 |
+| 500 | Retained cursor, two-step window only | 130 | 132 | 12,327 |
+| 500 | `poll_agy` | — | 222 | 12,327 |
+| 2,000 | Rescan from the first step, 64-step pages | 6,281 | 6,542 | 8,515,902 |
+| 2,000 | Retained cursor, two-step window only | 129 | 132 | 12,327 |
+| 2,000 | `poll_agy` | — | 470 | 12,327 |
+
+The candidate column is the median of three runs on Apple M2 Max, macOS
+arm64, release profile. 0.3.1 is a single run of the same file at
+16bb832 without the `poll_agy` mode. Only a rescan covered every prior
+step before. `poll_agy` reads the same blob bytes as a retained cursor:
+the two tracked steps and the new one. The remaining growth, about
+0.17 µs per prior step here, is SQLite walking the table's leaf pages
+for the shape check on a fresh connection. Smaller steps share leaf
+pages and cost less per step. Timings on this shared host are descriptive.

@@ -83,6 +83,74 @@ Use a fresh scan for full reconciliation. Keep cursors private.
 
 See [synthetic controls and timings](agy-reconciliation.md).
 
+## Following a live database
+
+A cursor from `poll` checks only its window, and a pending step that
+changes inside that window returns Reset. A live view needs the reverse:
+new and changed steps at a cost that does not depend on what it already
+shows, and a cheap Reset when an older step is rewritten. `poll_agy`
+does that with its own continuation, `AgyFollow`. `ContentCursor` and
+its 0.3 layout are unchanged.
+
+```rust
+use agentamer::transcript::*;
+
+fn refresh(view: &ContentReader<'_>, follow: &mut AgyFollow) -> Result<(), Error> {
+    let changes = view.poll_agy(follow, None, Limits::default())?;
+    let (revised, new) = changes.records.split_at(changes.revised);
+    // Replace every earlier record of each step in `revised`, append `new`.
+    let _ = (revised, new);
+    *follow = changes.next; // Poll again while changes.more is true.
+    Ok(())
+}
+```
+
+Start from `AgyFollow::default()` to read from the first step, or call
+`agy_follow(Some(step), limits)` right after rendering a page that ends at
+that step index. Joining reads step shapes, not payloads, and the first
+poll returns the pending and last W steps up to that index as revisions.
+Pass `through` to stop at the last step of the application's own SQLite
+snapshot, so that the follow never runs ahead of it.
+
+Each call checks two groups of steps at or below the follow's edge.
+
+* **Tracked steps** are every step whose status is not settled (3–7 or 12)
+  and the last W steps, with W from `agy_step_window` (default two). They
+  are reread by index, with the same row digest as a cursor window:
+  type, status, metadata and payload. A change returns the step again in
+  the revised prefix. A deleted tracked step returns Reset. A step that
+  stays pending stays tracked. At most 256 steps can be tracked.
+* **Every other step** contributes its shape: index, type, status and
+  payload length. Each call recomputes the sum from an index-ordered
+  scan of the steps table that reads lengths from the record headers
+  and never fetches a blob. A different type, status or payload length,
+  a deleted step or a step inserted at or below the edge returns Reset.
+
+Metadata and the side columns (`error_details`, `task_details`,
+`permissions`, `render_info`, `has_subtrajectory`) are not part of the
+shape. The installed agy executable (version not established) persists a
+step with one whole-row `UPDATE steps SET step_type, status,
+has_subtrajectory, metadata, error_details, task_details, step_payload`,
+and its `CortexStepMetadata` carries fields that are naturally written
+around completion, such as `finished_generating_at`, `completed_at`,
+`last_completed_chunk_at`, model usage, credits and retry information.
+Counting them would reset consumers on routine writes. Rendered text
+lives in the payload, and cleared or interrupted steps change status.
+
+The check cannot see an equal-length payload edit or a metadata-only
+edit after a step leaves the tracked set. That includes the projected
+metadata fields: tool call name and arguments, the creation timestamp
+and the user source. No revision log exists in this schema, so the only
+exact check remains a fresh scan.
+
+The state keeps a count and two wrapping sums of 64-bit mixes of each
+shape. They detect accidents, not tampering. Keep the follow private.
+It binds to the same source options as `ContentCursor` (path, inode,
+step window, expected session and fingerprint key) and serializes to a
+size proportional to W plus pending steps. `bytes_read` counts the
+tracked and new rows' blobs. SQLite page reads for the shape scan are
+outside it. See the [append measurements](agy-reconciliation.md#following-a-live-database).
+
 ## Projection evidence
 
 Compared Senate's agy timeline decoder with embedded protobuf descriptors

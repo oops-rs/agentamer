@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- Added `ContentReader::poll_agy` with a separate `AgyFollow` continuation.
+  It rereads pending and recent agy steps and returns them again when they
+  change, and checks the shape of every other consumed step without reading
+  blobs. A rewritten type, status or payload length, a deleted step or a
+  backfill returns Reset. Metadata-only writes do not. `agy_follow` joins
+  after a rendered step. See [following a live database](docs/content-agy.md#following-a-live-database).
+- Added `ContentReader::at_line` to resume JSONL content at a line boundary
+  checkpointed by the application.
+- Added opt-in `ContentReader::reasoning_placeholders` and `Kind::Reasoning`.
+  An empty record keeps the position and index of Codex reasoning and Claude
+  thinking without exposing text, signatures or sizes.
+- Default content output and the 0.3 cursor layouts are unchanged.
+
 ## 0.3.1
 
 - Preserved the 0.3.0 default agy content cursor layout, including positional

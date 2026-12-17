@@ -30,6 +30,43 @@ diff rendering, missing IDs, unsupported records and rotation against the
 current consumer before any cutover. Keep agy structured tool fallbacks and
 inline-media limitations explicit. No production adapter is included.
 
+## Content follow-up for live agy and resumed JSONL
+
+The read-only reference is Senate `a7b3c78b` on `feat/transcript-031`,
+under `crates/senate-machine/src/timeline`. It reopens or rejoins agy
+content pages, hashes every settled step itself to notice rewrites outside
+the content window and falls back to native reads for resumed JSONL
+searches and reasoning slots. With this release:
+
+* **agy Watch and search.** Keep one `AgyFollow` per reader instead of
+  `AgyReader.edge`. Start a fresh scan with `AgyFollow::default()` and a
+  Watch or reopened index with `agy_follow(Some(high), limits)`, where
+  `high` is the native high-water index. Joining reads step shapes only.
+  In `Watch::read_changes` call `poll_agy(&follow, Some(high), limits)`
+  after the native batch has fixed `high`, while `more` is true. Group the
+  records by `position / 2`: the revised prefix covers pending and recent
+  steps, the rest are the batch's new steps. Feed each group to
+  `agy_step` and `align` as now. Map `Error::Reset` to `agy::Error::Reset`
+  where a `Settled` mismatch did. This replaces `Settled`, `Audit`,
+  `include`, the queued-item recheck, the 128-row audit slices, the
+  prefix read for a nonzero start, `audit_pending` in Watch and search,
+  `AgyReader::scan`/`resume`, `Agy::tail` and `continuation`. Persisting
+  the follow in the private search checkpoint, as the aggregate is now,
+  also detects rewrites made while Senate was not running. It contains
+  identities and digests, so keep it out of the metadata store.
+* **What it no longer detects.** The Senate digest hashes rendered items,
+  so it also caught an equal-length text edit. The shape check does not,
+  and it ignores metadata-only writes, including tool arguments stored in
+  metadata, once a step leaves the tracked set. See
+  [the agy notes](content-agy.md#following-a-live-database).
+* **Resumed JSONL search.** After `resume_search` succeeds, set the content
+  cursor to `at_line(transcript.offset, limits)` instead of leaving content
+  disabled. Positions then stay aligned with the native byte offsets.
+* **Reasoning slots.** `reasoning_placeholders()` marks each Codex reasoning
+  line and Claude thinking block with an empty record at the native index.
+  `align` can match by index instead of filtering, but the placeholder has
+  no text, so displaying reasoning text still needs the native line.
+
 ## Release candidate migration decisions (0.2)
 
 Readiness applies to the proposed adapter, not permission to change a live

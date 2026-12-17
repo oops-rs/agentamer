@@ -43,7 +43,9 @@ A page limited to one physical line can contain both.
 
 A viewer can hide metadata or collapse mirrors for display. A skipped
 `agent_reasoning` notification still occupies bytes, and a projected
-`reasoning` item has empty blocks. Neither supplies display text. Keep the
+`reasoning` item has empty blocks. Neither supplies display text. With
+`reasoning_placeholders()` that record, and an `item_*` Reasoning
+notification, has `Kind::Reasoning` instead of `Kind::Metadata`. Keep the
 coordinates and origins of both a direct message and its notification when
 grouping them. Equal text alone cannot establish that two messages represent
 one action. Any visible numbering belongs to the viewer and can change as
