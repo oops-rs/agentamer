@@ -27,7 +27,7 @@ def planner(text):
     return b"\x08\x0f\x20\x03\xa2\x01" + length(len(body)) + body
 
 
-def database(path, n):
+def database(path, n, resident=False):
     db = sqlite3.connect(path)
     assert db.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
     db.execute("PRAGMA wal_autocheckpoint=0")
@@ -36,7 +36,9 @@ def database(path, n):
     db.execute("CREATE INDEX idx_steps_step_type ON steps(step_type)")
     blob = planner(TEXT)
     db.executemany(INSERT, ((idx, blob) for idx in range(n)))
-    checkpoint(db)
+    db.commit()
+    if not resident:
+        checkpoint(db)
     return db
 
 
@@ -63,6 +65,21 @@ def lines(path, runtime, n):
 
 
 def sample(path, runtime, op, n, db, counted):
+    if op.startswith("wal-"):
+        with tempfile.TemporaryDirectory() as folder:
+            fixture = Path(folder).resolve() / "history.db"
+            writer = database(fixture, n, resident=True)
+            try:
+                return worker(fixture, runtime, op[4:], n, writer, counted)
+            finally:
+                writer.close()
+    return worker(path, runtime, op, n, db, counted)
+
+
+def worker(path, runtime, op, n, db, counted):
+    source = path.stat().st_size
+    wal = Path(str(path) + "-wal")
+    wal_size = wal.stat().st_size if wal.exists() else 0
     env = os.environ.copy()
     if counted:
         env["DYLD_INSERT_LIBRARIES"] = str(LIB)
@@ -70,6 +87,9 @@ def sample(path, runtime, op, n, db, counted):
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         if op not in ("catchup", "pair", "joint"):
             assert proc.stdout.readline().strip() == "ready"
+            if op == "rollover":
+                checkpoint(db)
+                op = "append"
             if op == "append":
                 db.execute(INSERT, (n, planner(TEXT)))
             elif op in ("revision", "equal"):
@@ -96,23 +116,34 @@ def sample(path, runtime, op, n, db, counted):
         assert result["text"] == expected * len(TEXT), result
     if counted and op in ("pair", "joint", "catchup"):
         assert result["bytes"] and result["allocations"], result
-    return result
+    return dict(result, source=source, wal=wal_size)
 
 
 def measure(path, runtime, op, n, db, repeats):
-    source = path.stat().st_size
     measured = sample(path, runtime, op, n, db, True)
     warm = [sample(path, runtime, op, n, db, False) for _ in range(repeats)]
     for key in ("records", "events", "text", "reset", "logical", "pages"):
         assert all(row[key] == measured[key] for row in warm)
     wall = sorted(row["wall_ns"] for row in warm)
-    return dict(runtime=runtime, op=op, steps=n, source=source,
+    return dict(runtime=runtime, op=op, steps=n, source=measured["source"], wal=measured["wal"],
                 counters={k: measured[k] for k in ("reads", "bytes", "allocations", "requested",
                           "peak_delta", "logical", "pages", "events", "records", "text", "reset")},
                 warm=[[r["wall_ns"], r["cpu_us"], r["rss"]] for r in warm], p50_ns=statistics.median(wall),
                 p95_ns=wall[math.ceil(.95 * repeats)-1],
                 cpu_us=statistics.median(row["cpu_us"] for row in warm),
                 rss=statistics.median(row["rss"] for row in warm))
+
+
+def check_reads():
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder).resolve()
+        binary = root / "check"
+        subprocess.run(["cc", HERE/"check.c", "-o", binary], check=True)
+        files = [root/name for name in ("test.db", "test.db-wal", "test.db2")]
+        for path in files:
+            path.write_bytes(b"12345")
+        subprocess.run([binary, *files], check=True,
+                       env=dict(os.environ, DYLD_INSERT_LIBRARIES=str(LIB)))
 
 
 def main():
@@ -126,6 +157,7 @@ def main():
     assert args.runs > 0 and min(args.sizes) >= 8
     TARGET.mkdir(exist_ok=True)
     subprocess.run(["cc", "-O2", "-dynamiclib", HERE/"counters.c", "-o", LIB], check=True)
+    check_reads()
     build = ["cargo", "build", "--locked", "--release", "--target-dir", TARGET]
     if args.joint:
         build += ["--features", "joint"]
@@ -145,6 +177,8 @@ def main():
                 if runtime == "agy":
                     db = database(path, n)
                     ops += ["catchup", "idle", "restart", "append", "revision", "equal", "delete"]
+                    ops += ["wal-" + op for op in ("catchup", "idle", "append", "revision",
+                                                   "equal", "delete", "rollover")]
                 else:
                     lines(path, runtime, n)
                 if args.joint:
