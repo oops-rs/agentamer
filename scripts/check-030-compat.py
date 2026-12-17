@@ -1,4 +1,4 @@
-"""Offline external host probe. Input must be a trusted 0.3.0 .crate."""
+"""Offline external host probe. Input must be a trusted 0.3.x .crate."""
 import argparse
 import hashlib
 from contextlib import chdir
@@ -12,7 +12,11 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECKSUM = "2953a10c6bd7dbe50018829ae2f9ba8b68ca58f313a18ad63e2703658cb702cd"
+VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
+PINS = {
+    "baseline": ("0.2.0", "2953a10c6bd7dbe50018829ae2f9ba8b68ca58f313a18ad63e2703658cb702cd"),
+    "published": ("0.3.0", "d826a2befa08dba737e096ee9a3c841d410a9a9dd7b9957fd4bc7f1a8e77fe00"),
+}
 READERS = ["transcript-codex", "transcript-claude", "transcript-agy"]
 
 
@@ -22,8 +26,8 @@ def cargo(*args):
 
 def probe(mode, package):
     print(mode, flush=True)
-    source = 'version = "=0.2.0"' if mode == "baseline" else (
-        f'version = "=0.3.0", path = {json.dumps(str(package))}'
+    source = f'version = "={PINS[mode][0]}"' if mode in PINS else (
+        f'version = "={VERSION}", path = {json.dumps(str(package))}'
     )
     dep = source + ", default-features = false"
     extra = ""
@@ -61,8 +65,8 @@ default = {json.dumps(["addon"] if extra else [])}
                   "--prefix", "depth", "-f", "{p}|{f}").splitlines()
     packages = tomllib.loads(Path("Cargo.lock").read_text())["package"]
     agent, = [p for p in packages if p["name"] == "agentamer"]
-    if mode == "baseline":
-        assert agent["checksum"] == CHECKSUM
+    if mode in PINS:
+        assert agent["checksum"] == PINS[mode][1]
     else:
         assert "source" not in agent
     for name in ["rusqlite", "libsqlite3-sys"]:
@@ -139,9 +143,9 @@ def main():
         root = Path(tmp).resolve()
         with tarfile.open(args.archive) as archive:
             archive.extractall(root, filter="data")
-        package = root / "agentamer-0.3.0"
+        package = root / f"agentamer-{VERSION}"
         manifest = tomllib.loads((package / "Cargo.toml").read_text())
-        assert manifest["package"]["version"] == "0.3.0"
+        assert manifest["package"]["version"] == VERSION
         assert manifest["package"]["rust-version"] == "1.95"
         vcs = json.loads((package / ".cargo_vcs_info.json").read_text())["git"]
         assert not vcs.get("dirty")
@@ -158,10 +162,13 @@ def main():
             arm_sha = ('target_arch="aarch64"' in cfg and 'target_endian="little"' in cfg
                        and bool({'target_os="macos"', 'target_os="linux"'} & cfg))
             baseline = probe("baseline", package)
+            published = probe("published", package)
+            assert published[0] == baseline[0] and published[2] == baseline[2]
+            compare_packages(baseline[1], published[1], arm_sha)
             for mode in ["off", "unified"]:
                 current = probe(mode, package)
                 assert current[0] == baseline[0], f"{mode}: agentamer features changed"
-                compare_packages(baseline[1], current[1], arm_sha)
+                assert current[1] == published[1], current[1] ^ published[1]
                 assert current[2] == baseline[2], f"{mode}: consumer output changed"
             isolated_graphs(package, arm_sha)
             print("PASS: native, ACP, cursor restart, metadata and expected dependency sets")
