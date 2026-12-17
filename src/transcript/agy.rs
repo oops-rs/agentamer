@@ -39,11 +39,11 @@ impl Tail {
     fn high(&self) -> i64 {
         self.0.back().map_or(-1, |r| r.0)
     }
-    fn push(&mut self, row: &Record) {
-        if self.0.len() == 2 {
+    fn push(&mut self, mark: (i64, [u8; 16]), width: usize) {
+        if self.0.len() == width {
             self.0.pop_front();
         }
-        self.0.push_back(row.mark());
+        self.0.push_back(mark);
     }
 }
 
@@ -55,7 +55,10 @@ fn sql(error: rusqlite::Error) -> Error {
     }
 }
 
-fn open(source: &Source) -> Result<Connection, Error> {
+fn open(source: &Source, limits: Limits) -> Result<Connection, Error> {
+    if limits.record_bytes > (64 << 20) / source.step_window {
+        return Err(Error::InvalidLimits);
+    }
     let path = &source.path;
     let parent = path
         .parent()
@@ -207,17 +210,23 @@ fn verify(
     db: &Connection,
     select: &str,
     tail: &Tail,
+    width: usize,
     limits: Limits,
     batch: &mut Batch,
 ) -> Result<(), Error> {
+    if tail.0.len() > width {
+        return Err(Error::InvalidCursor);
+    }
     if tail.0.is_empty() {
         return Ok(());
     }
     let mut query = db
-        .prepare(&format!("{select} WHERE idx<=?1 ORDER BY idx DESC LIMIT 2"))
+        .prepare(&format!(
+            "{select} WHERE idx<=?1 ORDER BY idx DESC LIMIT ?3"
+        ))
         .map_err(sql)?;
     let mut rows = query
-        .query([tail.high(), limits.record_bytes as i64])
+        .query([tail.high(), limits.record_bytes as i64, width as i64])
         .map_err(sql)?;
     for expected in tail.0.iter().rev() {
         let row = rows.next().map_err(sql)?.ok_or(Error::Reset)?;
@@ -255,7 +264,7 @@ pub(super) fn poll(
     limits: Limits,
     batch: &mut Batch,
 ) -> Result<(), Error> {
-    let mut db = open(source)?;
+    let mut db = open(source, limits)?;
     let tx = db.transaction().map_err(sql)?;
     let id = identity(&tx)?;
     if source.expected.as_ref().is_some_and(|s| s != &id.0) {
@@ -271,8 +280,8 @@ pub(super) fn poll(
         batch.events.push(meta);
         state.identity = Some(id.clone());
     }
-    verify(&tx, STEPS, &state.steps, limits, batch)?;
-    verify(&tx, GENERATIONS, &state.generations, limits, batch)?;
+    verify(&tx, STEPS, &state.steps, source.step_window, limits, batch)?;
+    verify(&tx, GENERATIONS, &state.generations, 2, limits, batch)?;
     let select = |sql: &str| tx.prepare(&format!("{sql} WHERE idx>?1 ORDER BY idx"));
     let mut steps = select(STEPS).map_err(sql)?;
     let mut gens = select(GENERATIONS).map_err(sql)?;
@@ -337,7 +346,7 @@ pub(super) fn poll(
                 event.native_id = Some(format!("step:{idx}"));
             }
             state.last_was_step = false;
-            state.generations.push(&row);
+            state.generations.push(row.mark(), 2);
             if let (Some(id), Some(tokens)) = (&event.request_id, event.usage) {
                 let key = short(Sha256::new().chain_update(id.as_bytes()));
                 if let Some((_, old)) = state.recent.iter().find(|(seen, _)| *seen == key) {
@@ -359,7 +368,7 @@ pub(super) fn poll(
                 return Err(Error::Reset);
             }
             state.last_was_step = true;
-            state.steps.push(&row);
+            state.steps.push(row.mark(), source.step_window);
             let decoded = row.decode(&id.0, source, false);
             batch.events.push(decoded.first);
             batch.events.extend(decoded.second);

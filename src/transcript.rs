@@ -168,6 +168,8 @@ pub struct Source {
     runtime: Runtime,
     expected: Option<String>,
     key: Option<[u8; 32]>,
+    #[cfg(feature = "transcript-agy")]
+    step_window: usize,
 }
 impl Source {
     #[cfg(feature = "transcript-codex")]
@@ -188,7 +190,18 @@ impl Source {
             runtime,
             expected: None,
             key: None,
+            #[cfg(feature = "transcript-agy")]
+            step_window: 2,
         }
+    }
+    /// Verify the last 2..=64 consumed agy steps on each continuation.
+    /// The default is two. Changing the width requires a new scan.
+    /// Keep `rows * Limits::record_bytes` at or below 64 MiB.
+    /// Generation coverage stays at two. Older edits can escape detection.
+    #[cfg(feature = "transcript-agy")]
+    pub fn agy_step_window(mut self, rows: usize) -> Self {
+        self.step_window = rows;
+        self
     }
     pub fn expect_session(mut self, id: impl Into<String>) -> Self {
         self.expected = Some(id.into());
@@ -268,6 +281,11 @@ impl Source {
             return Err(Error::InvalidSource);
         }
         let mut h = Sha256::new();
+        // Domain-separate extended cursors. Preserve 0.3.0 bindings by default.
+        #[cfg(feature = "transcript-agy")]
+        if self.step_window != 2 {
+            h.update([0xff, self.step_window as u8]);
+        }
         h.update([self.runtime as u8]);
         h.update(self.path.as_os_str().as_encoded_bytes());
         h.update([0]);
@@ -337,6 +355,14 @@ impl Cursor {
 impl Transcript {
     /// Validate a regular file. No file or transaction stays open between polls.
     pub fn open(mut source: Source) -> Result<Self, Error> {
+        #[cfg(feature = "transcript-agy")]
+        if !(2..=64).contains(&source.step_window) {
+            return Err(Error::InvalidLimits);
+        }
+        #[cfg(feature = "transcript-agy")]
+        if source.step_window != 2 && source.runtime != Runtime::Agy {
+            return Err(Error::InvalidSource);
+        }
         if source.expected.as_ref().is_some_and(|id| {
             id.is_empty()
                 || id.len() > 256

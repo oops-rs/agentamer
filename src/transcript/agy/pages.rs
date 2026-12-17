@@ -13,7 +13,8 @@ pub(in crate::transcript) fn content_page(
     limits: Limits,
     reverse: bool,
 ) -> Result<ContentPage, Error> {
-    let mut db = open(source)?;
+    let width = source.step_window;
+    let mut db = open(source, limits)?;
     let tx = db.transaction().map_err(sql)?;
     let id = identity(&tx)?;
     if source.expected.as_ref().is_some_and(|s| s != &id.0) {
@@ -22,34 +23,27 @@ pub(in crate::transcript) fn content_page(
     let mut batch = Batch::default();
     // A gap is represented by the last index to its left. Before-edges
     // also retain the first row on the right to catch edits to that page.
-    let verified_left = if cursor.version == 0 {
-        None
-    } else {
+    let mut previous = Tail::default();
+    if cursor.version != 0 {
         let state = cursor.agy.as_ref().ok_or(Error::InvalidCursor)?;
         if state.identity != id || cursor.session.as_ref() != Some(&id.0) {
             return Err(Error::Reset);
         }
-        verify(&tx, STEPS, &state.tail, limits, &mut batch)?;
-        let mark = state
-            .tail
-            .0
-            .iter()
-            .rev()
-            .nth(usize::from(state.before))
-            .copied();
-        if state.before && mark.is_none() {
-            return Err(Error::InvalidCursor);
+        verify(&tx, STEPS, &state.tail, width, limits, &mut batch)?;
+        previous = state.tail.clone();
+        if state.before {
+            // First row on the right will be returned by a forward replay.
+            previous.0.pop_back();
+            if previous.0.is_empty() {
+                return Err(Error::InvalidCursor);
+            }
         }
-        mark
+    }
+    let left = if reverse && cursor.version == 0 {
+        i64::MAX
+    } else {
+        previous.high()
     };
-    let left = verified_left.map_or(
-        if reverse && cursor.version == 0 {
-            i64::MAX
-        } else {
-            -1
-        },
-        |m| m.0,
-    );
     let range = if reverse {
         "idx<=?1 ORDER BY idx DESC"
     } else {
@@ -63,9 +57,9 @@ pub(in crate::transcript) fn content_page(
         .map_err(sql)?;
     let start = batch.bytes_read;
     let mut records = VecDeque::new();
-    // Only the first and final two rows enter cursor reconciliation.
+    // Only the first row and final window enter cursor reconciliation.
     // Keep these candidates in ascending order and hash each survivor once.
-    let mut edges = VecDeque::with_capacity(3);
+    let mut edges = VecDeque::with_capacity(width + 1);
     let mut blocks = 0;
     while let Some(row) = next(&mut rows, limits, &mut batch)? {
         if !edges.is_empty() && batch.bytes_read - start > limits.bytes as u64 {
@@ -76,7 +70,7 @@ pub(in crate::transcript) fn content_page(
         blocks += first.len() + second.len();
         let primary = ContentRecord::new(decoded.first, first);
         let extra = decoded.second.map(|e| ContentRecord::new(e, second));
-        if edges.len() == 3 {
+        if edges.len() == width + 1 {
             edges.remove(if reverse { 0 } else { 1 });
         }
         if reverse {
@@ -94,10 +88,7 @@ pub(in crate::transcript) fn content_page(
             break;
         }
     }
-    let mut marks = edges.into_iter().map(|row| row.mark());
-    let low = marks.next();
-    let high = marks.next_back().or(low);
-    let penultimate = marks.next().or(low.filter(|_| high != low));
+    let high = edges.back().map_or(left, |row| row.idx);
     let edge = |tail, before| {
         let mut result = cursor.clone();
         result.session = Some(id.0.clone());
@@ -111,29 +102,33 @@ pub(in crate::transcript) fn content_page(
     let more = tx
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM steps WHERE idx>?1)",
-            [high.map_or(left, |m| m.0)],
+            [high],
             |r| r.get(0),
         )
         .map_err(sql)?;
-    let (next, earlier) = if let (Some(first), Some(last)) = (low, high) {
-        // Forward iteration starts strictly after the verified gap. Its
-        // predecessor is already known in this same SQLite snapshot.
-        let prev = if reverse {
+    let mut marks = edges.into_iter().map(|row| row.mark());
+    let (next, earlier) = if let Some(first) = marks.next() {
+        // Forward reads already verified the preceding window. Reverse reads
+        // need up to width - 1 predecessors even on a one-record page.
+        if reverse {
+            previous.0.clear();
             let mut prior = tx
-                .prepare(&format!("{STEPS} WHERE idx<?1 ORDER BY idx DESC LIMIT 1"))
+                .prepare(&format!("{STEPS} WHERE idx<?1 ORDER BY idx DESC LIMIT ?3"))
                 .map_err(sql)?;
             let mut rows = prior
-                .query([first.0, limits.record_bytes as i64])
+                .query([first.0, limits.record_bytes as i64, (width - 1) as i64])
                 .map_err(sql)?;
-            next(&mut rows, limits, &mut batch)?.map(|row| row.mark())
-        } else {
-            verified_left
-        };
-        let earlier = prev.map(|p| edge(Tail([p, first].into()), true));
-        let mut tail = Tail::default();
-        tail.0.extend(penultimate.or(prev));
-        tail.0.push_back(last);
-        (edge(tail, false), earlier)
+            while let Some(row) = next(&mut rows, limits, &mut batch)? {
+                previous.0.push_front(row.mark());
+            }
+        }
+        let has_earlier = !previous.0.is_empty();
+        previous.push(first, width);
+        let earlier = has_earlier.then(|| edge(previous.clone(), true));
+        for mark in marks {
+            previous.push(mark, width);
+        }
+        (edge(previous, false), earlier)
     } else if cursor.version == 0 {
         (edge(Tail::default(), false), None)
     } else {
