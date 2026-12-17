@@ -32,3 +32,37 @@ The synthetic unit test `metadata_ablation_and_physical_replay` feeds both
 paths a user mirror and two identical-window installations. Metadata emits
 one boundary and summary. Content emits the mirror and both pairs, five
 records total, without expanding replacement history.
+
+## Display and evidence
+
+Within one source incarnation and projection, keep the original
+`(event.position, event.index)` with each record. Position is the byte
+offset of the line start. Index starts at zero within that line. For example,
+a failed completion can produce an error at index 0 and completion at index 1.
+A page limited to one physical line can contain both.
+
+A viewer can hide metadata or collapse mirrors for display. A skipped
+`agent_reasoning` notification still occupies bytes, and a projected
+`reasoning` item has empty blocks. Neither supplies display text. Keep the
+coordinates and origins of both a direct message and its notification when
+grouping them. Equal text alone cannot establish that two messages represent
+one action. Any visible numbering belongs to the viewer and can change as
+older pages arrive. Use the reader's cursors for paging.
+
+## Upgrading Codex metadata checkpoints
+
+With a child header followed by a same-thread header lacking child markers,
+0.2.0 cleared child scope on the second header. A 0.3.0 scan starting before
+that header preserves known scope. A saved 0.2.0 metadata cursor from after
+that header can still deserialize and continue with main-thread scope.
+The false flag alone also occurs on genuine main threads. Source continuity
+does not establish correct historical classification.
+
+For potentially affected checkpoints, discard the metadata cursor and its
+aggregate together and replay from the beginning of the authorized rollout.
+Changing only the flag cannot remove requests already counted. In a synthetic
+rollout with two usage records after the sparse header, a 0.2.0 checkpoint
+after the first request yielded two counted requests on 0.3.0 continuation.
+Restoring only child scope left one counted request. Full replay counted zero.
+A main-thread control counted both. This concerns metadata accounting.
+Content cursors were introduced in 0.3.0.
