@@ -23,6 +23,8 @@ pub struct BothPage {
 impl ContentReader<'_> {
     /// Read metadata and content together. Commit both projections and
     /// the joint cursor atomically, including on empty advancing pages.
+    /// An error from either projection fails the whole poll. No continuation
+    /// advances. In-band diagnostics remain local to their projection.
     pub fn poll_both(&self, cursor: &BothCursor, limits: Limits) -> Result<BothPage, Error> {
         let binding = self.binding(&cursor.content, limits)?;
         let saved = &cursor.metadata;

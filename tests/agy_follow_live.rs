@@ -105,3 +105,53 @@ fn truncating_checkpoint_and_rollback_do_not_pin_or_confuse_follow() {
         Err(Error::Reset)
     ));
 }
+
+#[test]
+fn release_drops_shared_locks_without_losing_the_checkpoint() {
+    let (_dir, db, reader) = fixture(30);
+    let view = reader.content();
+    let state = drain(&view);
+    let checkpoint = serde_json::to_vec(&state).unwrap();
+    let clone = state.clone();
+    db.busy_timeout(std::time::Duration::ZERO).unwrap();
+    assert!(db.execute_batch("PRAGMA journal_mode=DELETE").is_err());
+    clone.release_cache();
+    state.release_cache();
+    let mode: String = db
+        .query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "delete");
+    assert_eq!(serde_json::to_vec(&state).unwrap(), checkpoint);
+    let idle = view.poll_agy(&state, None, Limits::default()).unwrap();
+    assert!(idle.records.is_empty());
+    db.execute_batch("UPDATE steps SET status=5 WHERE idx=0")
+        .unwrap();
+    assert!(matches!(
+        view.poll_agy(&clone, None, Limits::default()),
+        Err(Error::Reset)
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn replacing_main_bytes_without_a_sqlite_commit_invalidates_cached_shapes() {
+    let (dir, db, reader) = fixture(30);
+    db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+    let view = reader.content();
+    let state = drain(&view);
+    let path = dir.path().join("live.db");
+    let other = dir.path().join("other.db");
+    std::fs::copy(&path, &other).unwrap();
+    let replacement = Connection::open(&other).unwrap();
+    replacement
+        .execute_batch("UPDATE steps SET status=5 WHERE idx=0; PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+    drop(replacement);
+    let bytes = std::fs::read(&other).unwrap();
+    assert_eq!(bytes.len() as u64, std::fs::metadata(&path).unwrap().len());
+    std::fs::write(&path, bytes).unwrap();
+    assert!(matches!(
+        view.poll_agy(&state, None, Limits::default()),
+        Err(Error::Reset)
+    ));
+}

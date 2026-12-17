@@ -214,7 +214,9 @@ impl ContentReader<'_> {
     }
 
     /// Start after the last newline, leaving an unfinished tail unread.
-    /// Scans backwards in bounded chunks until the boundary or byte zero.
+    /// Work is proportional to the unfinished tail, in chunks of at most
+    /// `min(limits.bytes, 8192)` bytes. The total can exceed `limits.bytes`.
+    /// Codex also checks a bounded first line for session and child scope.
     #[cfg(any(feature = "transcript-codex", feature = "transcript-claude"))]
     pub fn at_end(&self, limits: Limits) -> Result<ContentCursor, Error> {
         self.seek_line(None, limits)
@@ -257,11 +259,13 @@ impl ContentReader<'_> {
     /// Read agy steps that changed or arrived since `follow`, up to step
     /// index `through` when given. The last W steps and the newest pending
     /// steps, within 256 steps and `limits.bytes`, are reread and returned
-    /// again whenever their row changes. Every other consumed step is
-    /// checked on each call without reading its blobs: a changed type,
-    /// status, format or payload length, a deleted step or a step inserted
-    /// at or below the edge returns Reset. Metadata-only writes to those
-    /// steps are ignored, and so is an equal-length payload edit.
+    /// again whenever their row changes. For other consumed steps the live
+    /// cache reuses SQLite validation or checks affected WAL pages. Uncertain
+    /// coverage requires a full shape scan. A changed type, status, format
+    /// or payload length, deletion or backfill in that group returns Reset.
+    /// Metadata-only and equal-length payload edits there can escape detection.
+    /// This assumes ordinary SQLite writers. Release idle connections with
+    /// [`AgyFollow::release_cache`].
     #[cfg(feature = "transcript-agy")]
     pub fn poll_agy(
         &self,

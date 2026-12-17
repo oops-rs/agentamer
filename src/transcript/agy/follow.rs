@@ -18,7 +18,12 @@ const STALE: [u8; 16] = [0; 16];
 /// Opaque, like `ContentCursor`. Keep it private and bound to its source.
 /// A live continuation can retain a read-only connection and page cache,
 /// never an open transaction. Serialization omits this acceleration state.
-/// After restart or WAL rollover, validation can scan all prior step shapes.
+/// Clones share this cache. In WAL mode its shared lock can defer checkpoint
+/// on close and sidecar removal, block journal-mode changes and retain a
+/// deleted file or prevent rename/deletion. Budget for three file handles,
+/// shared memory and about 2 MiB of SQLite page cache per active database.
+/// Call [`release_cache`](Self::release_cache) when a watcher goes idle.
+/// After release, restart or WAL rollover, validation can scan all prior step shapes.
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct AgyFollow {
     binding: Option<[u8; 32]>,
@@ -36,6 +41,14 @@ impl AgyFollow {
     pub fn step(&self) -> Option<u64> {
         self.high.and_then(|idx| u64::try_from(idx).ok())
     }
+    /// Release the idle connection and validation cache shared by all
+    /// clones of this continuation. The checkpoint remains usable. A poll
+    /// already in progress owns its connection until it fails or returns a
+    /// new continuation with a separate cache.
+    pub fn release_cache(&self) {
+        drop(self.live.take());
+    }
+
     fn fresh(&self) -> bool {
         self.high.is_none()
             && self.identity.is_none()
@@ -246,11 +259,15 @@ pub(in crate::transcript) fn follow(
     // accelerator and must work identically with a full scan.
     let mut cache = state.live.take().unwrap_or_default();
     let probe = open(source, limits)?;
+    let files = live::files(source);
+    if files.is_none() || cache.files != files {
+        cache = live::Cache::default();
+    }
     let mut db = match cache.db.take() {
         Some(db) => db,
         None => open(source, limits)?,
     };
-    // Avoid opening the WAL separately on idle and catch-up calls.
+    // Avoid a second SQLite snapshot probe on idle and catch-up calls.
     // A writer racing this preliminary check still changes the version
     // inside the transaction and forces a scan.
     let likely_idle = cache.version.is_some() && cache.version == live::version(&db);
@@ -404,9 +421,10 @@ pub(in crate::transcript) fn follow(
                 .map_err(sql)?)
     {
         cache.attempted = true;
-        cache.tree = live::Tree::load(&tx);
+        cache.tree = live::Tree::load(&tx, &cache, &tracked);
     }
     tx.rollback().map_err(sql)?;
+    cache.files = files;
     cache.db = Some(db);
     out.next = AgyFollow {
         live: live::Live::save(cache),
