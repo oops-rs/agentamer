@@ -69,3 +69,10 @@ after the first request yielded two counted requests on 0.3.0 continuation.
 Restoring only child scope left one counted request. Full replay counted zero.
 A main-thread control counted both. This concerns metadata accounting.
 Content cursors were introduced in 0.3.0.
+
+Freeform `apply_patch` calls retain the entire input in `Block::Arguments`.
+Each unprefixed Update, Add or Delete File header supplies a `Block::Diff`
+path in source order. The patch sections concatenate to the original input,
+including line endings and outer markers. Without a recognized path there
+is one pathless diff. More than 4096 file sections yields an oversized
+diagnostic. Paths are untrusted text and are never opened.

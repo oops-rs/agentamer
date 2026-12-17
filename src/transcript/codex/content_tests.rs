@@ -189,3 +189,47 @@ fn failures_and_filtering() {
     );
     assert!(out.is_empty());
 }
+
+#[test]
+fn freeform_patch_has_ordered_paths_and_lossless_sections() {
+    for (patch, expected) in [
+        (
+            "*** Begin Patch\n*** Update File: a b.rs\n@@\n+*** Delete File: ignored\n*** End Patch",
+            vec![Some("a b.rs")],
+        ),
+        (
+            "*** Begin Patch\r\n*** Add File: 新.txt\r\n+ok\r\n*** Delete File: old\r\n*** Update File: src/a\r\n*** Move to: dst\r\n*** End Patch\r\n",
+            vec![Some("新.txt"), Some("old"), Some("src/a")],
+        ),
+        (
+            "*** Begin Patch\n*** End Patch\n*** Add File: ignored",
+            vec![None],
+        ),
+    ] {
+        let records = read(
+            "response_item",
+            json!({"type":"custom_tool_call","name":"apply_patch","call_id":"p","input":patch}),
+        );
+        assert_eq!(records.len(), 1);
+        let blocks = &records[0].blocks;
+        assert_eq!(blocks[0], Block::Arguments(patch.into()));
+        let mut body = String::new();
+        let paths: Vec<_> = blocks[1..]
+            .iter()
+            .map(|block| {
+                let Block::Diff {
+                    path,
+                    patch: Some(part),
+                    ..
+                } = block
+                else {
+                    panic!()
+                };
+                body.push_str(part);
+                path.as_deref()
+            })
+            .collect();
+        assert_eq!(paths, expected);
+        assert_eq!(body, patch);
+    }
+}

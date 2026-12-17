@@ -103,7 +103,7 @@ pub(super) fn project(
                     }
                 }
             }
-            Kind::ToolCall | Kind::ToolResult => tool(raw, &mut event, &mut blocks),
+            Kind::ToolCall | Kind::ToolResult => tool(raw, &mut event, &mut blocks)?,
             Kind::RuntimeError => {
                 let error = if p["type"] == "error" { p } else { &p["error"] };
                 if let Some(msg) = error.as_str().or_else(|| error["message"].as_str()) {
@@ -217,7 +217,49 @@ fn string(v: &Value) -> String {
         .unwrap_or_else(|| v.to_string())
 }
 
-fn tool(raw: &Value, event: &mut Event, blocks: &mut Vec<Block>) {
+// Keep the original Arguments. Split only on unprefixed file headers,
+// never on hunk text. The slices together retain the exact input bytes.
+fn patch_diffs(patch: &str, blocks: &mut Vec<Block>) -> Result<(), Diagnostic> {
+    let mut start = 0;
+    let mut path = None;
+    let mut offset = 0;
+    let mut files = 0;
+    let mut emit = |path: Option<&str>, part: &str| {
+        blocks.push(Block::Diff {
+            path: path.map(str::to_owned),
+            before: None,
+            after: None,
+            patch: Some(part.into()),
+        });
+    };
+    for line in patch.split_inclusive('\n') {
+        let header = line.trim_end_matches(['\r', '\n']);
+        if header == "*** End Patch" {
+            break;
+        }
+        if let Some(next) = ["*** Update File: ", "*** Add File: ", "*** Delete File: "]
+            .iter()
+            .find_map(|prefix| header.strip_prefix(prefix))
+            .filter(|name| !name.trim().is_empty())
+        {
+            // Freeform strings bypass the JSON collection limit.
+            files += 1;
+            if files > 4096 {
+                return Err(Diagnostic::Oversized);
+            }
+            if path.is_some() {
+                emit(path, &patch[start..offset]);
+                start = offset;
+            }
+            path = Some(next);
+        }
+        offset += line.len();
+    }
+    emit(path, &patch[start..]);
+    Ok(())
+}
+
+fn tool(raw: &Value, event: &mut Event, blocks: &mut Vec<Block>) -> Result<(), Diagnostic> {
     let args = raw
         .get("arguments")
         .or_else(|| raw.get("input"))
@@ -231,12 +273,7 @@ fn tool(raw: &Value, event: &mut Event, blocks: &mut Vec<Block>) {
         if event.tool_name.as_deref() == Some("apply_patch")
             && let Some(patch) = args.as_str()
         {
-            blocks.push(Block::Diff {
-                path: None,
-                before: None,
-                after: None,
-                patch: Some(patch.into()),
-            });
+            patch_diffs(patch, blocks)?;
         }
     }
     let params = parsed.as_ref().or(args).unwrap_or(raw);
@@ -298,6 +335,7 @@ fn tool(raw: &Value, event: &mut Event, blocks: &mut Vec<Block>) {
         }
         _ => {}
     }
+    Ok(())
 }
 
 impl ContentRecord {
