@@ -1,6 +1,11 @@
 use super::*;
 use serde_json::json;
 
+// Default content keeps reasoning out entirely.
+fn project(line: &[u8], base: Event, out: &mut Vec<ContentRecord>) -> Result<(), Diagnostic> {
+    super::project(line, base, out, false)
+}
+
 fn read(row: Value) -> Vec<ContentRecord> {
     let mut out = vec![];
     project(

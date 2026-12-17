@@ -19,7 +19,7 @@ mkdir -p "$tmp/consumer/src" "$tmp/consumer/tests"
 cd "$tmp/consumer"
 cp "$lib/Cargo.lock" .
 cp "$lib/tests/"{standalone.rs,agy_command.rs,agy_reconcile.rs,codex_scope.rs,claude_branch.rs} tests/
-cp "$lib/tests/"{rc_agy.rs,rc_jsonl.rs,rc_evidence.rs,content_jsonl.rs,content_agy.rs,acp_host.rs,acp_lifecycle.rs,acp_observer.rs,acp_scripted.rs,codex_transcript.rs,claude_transcript.rs,agy_transcript.rs,agy_schema.sql} tests/
+cp "$lib/tests/"{rc_agy.rs,rc_jsonl.rs,rc_evidence.rs,content_jsonl.rs,content_agy.rs,content_resume.rs,agy_follow.rs,acp_host.rs,acp_lifecycle.rs,acp_observer.rs,acp_scripted.rs,codex_transcript.rs,claude_transcript.rs,agy_transcript.rs,agy_schema.sql} tests/
 mkdir -p examples
 cp "$lib/examples/"{acp_session.rs,content_pages.rs} examples/
 cp "$lib/examples/pty_session.rs" src/main.rs
@@ -171,7 +171,8 @@ for combination in readers acp,readers runtime,acp,readers; do
 done
 cargo test --locked --no-default-features --features readers,transcript-content \
     --test agy_command --test agy_reconcile --test codex_scope --test claude_branch \
-    --test content_jsonl --test content_agy --test rc_agy --test rc_jsonl --test rc_evidence
+    --test content_jsonl --test content_agy --test content_resume --test agy_follow \
+    --test rc_agy --test rc_jsonl --test rc_evidence
 cargo run --locked --no-default-features --features readers,transcript-content --example content_pages
 cargo test --locked --no-default-features --features process
 cargo test --locked --no-default-features --features acp --test acp_lifecycle --test acp_host

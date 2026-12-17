@@ -80,6 +80,7 @@ pub(super) fn emit(
     r: &Value,
     mut base: Event,
     out: &mut Vec<ContentRecord>,
+    reasoning: bool,
 ) -> Result<(), Diagnostic> {
     let m = &r["message"];
     base.turn_id = label(&r["turnId"]);
@@ -146,6 +147,13 @@ pub(super) fn emit(
         let mut e = base.clone();
         let mut blocks = Vec::new();
         match b["type"].as_str() {
+            Some("thinking" | "redacted_thinking") if reasoning => {
+                // Keep the ordinal only. Text, signature and size stay private.
+                e.kind = Kind::Reasoning;
+                e.bytes = None;
+                e.fingerprint = None;
+                e.status = None;
+            }
             Some("thinking" | "redacted_thinking") => continue,
             None if b.is_null() => continue,
             _ if b.is_string() || b["type"] == "text" => {
@@ -208,7 +216,7 @@ pub(super) fn emit(
     {
         // Unsupported fragments stay diagnostic-only. Preserve the native
         // envelope evidence under its own index instead of redacting it.
-        if matches!(last.event.kind, Kind::Diagnostic(_)) {
+        if matches!(last.event.kind, Kind::Diagnostic(_) | Kind::Reasoning) {
             out.push(ContentRecord::new(base, tail));
         } else {
             last.blocks.extend(tail);

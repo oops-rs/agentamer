@@ -1,6 +1,12 @@
 //! Short, read-only SQLite snapshots. The two indexes are independent.
 #[cfg(feature = "transcript-content")]
+mod follow;
+#[cfg(feature = "transcript-content")]
 mod pages;
+#[cfg(feature = "transcript-content")]
+pub use follow::{AgyChanges, AgyFollow};
+#[cfg(feature = "transcript-content")]
+pub(super) use follow::{follow, join};
 #[cfg(feature = "transcript-content")]
 pub(super) use pages::{ContentState, content_page, verify_steps};
 mod decode;
@@ -142,9 +148,9 @@ fn identity(db: &Connection) -> Result<(String, String), Error> {
 const STEPS: &str = "SELECT idx,step_type,status,step_format,
  coalesce(length(metadata),0)+length(step_payload) AS n,
  CASE WHEN coalesce(length(metadata),0)+length(step_payload)<=?2 THEN coalesce(metadata,X'') END,
- CASE WHEN coalesce(length(metadata),0)+length(step_payload)<=?2 THEN step_payload END FROM steps";
-const GENERATIONS: &str =
-    "SELECT idx,0,0,0,length(data),X'',CASE WHEN length(data)<=?2 THEN data END FROM gen_metadata";
+ CASE WHEN coalesce(length(metadata),0)+length(step_payload)<=?2 THEN step_payload END,
+ length(step_payload) FROM steps";
+const GENERATIONS: &str = "SELECT idx,0,0,0,length(data),X'',CASE WHEN length(data)<=?2 THEN data END,0 FROM gen_metadata";
 
 struct Record {
     idx: i64,
@@ -154,6 +160,9 @@ struct Record {
     length: Option<i64>,
     metadata: Vec<u8>,
     data: Vec<u8>,
+    // Payload length alone, known even for a skipped oversized blob.
+    #[cfg_attr(not(feature = "transcript-content"), allow(dead_code))]
+    payload: Option<i64>,
     issue: Option<Diagnostic>,
 }
 impl Record {
@@ -180,6 +189,7 @@ impl Record {
         let length: Option<i64> = row.get(4)?;
         let metadata: Vec<u8> = row.get::<_, Option<_>>(5)?.unwrap_or_default();
         let data: Vec<u8> = row.get::<_, Option<_>>(6)?.unwrap_or_default();
+        let payload = row.get(7)?;
         batch.bytes_read += (metadata.len() + data.len()) as u64;
         let issue = match length {
             _ if format != 0 => Some(Diagnostic::Unsupported),
@@ -195,6 +205,7 @@ impl Record {
             length,
             metadata,
             data,
+            payload,
             issue,
         })
     }

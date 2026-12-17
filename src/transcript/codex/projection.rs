@@ -4,6 +4,7 @@ pub(super) fn project(
     line: &[u8],
     mut base: Event,
     out: &mut Vec<ContentRecord>,
+    reasoning: bool,
 ) -> Result<(), Diagnostic> {
     // Physical replay must not suppress a repeated installation or infer prior turns.
     let mut state = State::default();
@@ -43,6 +44,7 @@ pub(super) fn project(
             Some("item_started" | "item_completed") => match p["item"]["type"].as_str() {
                 Some("UserMessage") => Kind::Message(Role::User),
                 Some("AgentMessage") => Kind::Message(Role::Assistant),
+                Some("Reasoning") if reasoning => Kind::Reasoning,
                 Some("Reasoning") => Kind::Metadata,
                 Some("FileChange" | "Extension") => {
                     base.tool_name = Some(
@@ -68,6 +70,12 @@ pub(super) fn project(
     }
     for mut event in events {
         let mut blocks = vec![];
+        if reasoning && kind == "response_item" && p["type"] == "reasoning" {
+            // Keep the position only. Summary, text and ciphertext stay private.
+            event.kind = Kind::Reasoning;
+            event.bytes = None;
+            event.fingerprint = None;
+        }
         match event.kind {
             Kind::Message(Role::Unknown) => blocks.push(Block::Unsupported),
             Kind::Message(_) => {
@@ -117,10 +125,12 @@ pub(super) fn project(
             }
             _ => {}
         }
-        if !matches!(event.kind, Kind::Metadata | Kind::RuntimeError)
-            && let Some(stop) = raw["stop_reason"]
-                .as_str()
-                .or_else(|| raw["finish_reason"].as_str())
+        if !matches!(
+            event.kind,
+            Kind::Metadata | Kind::RuntimeError | Kind::Reasoning
+        ) && let Some(stop) = raw["stop_reason"]
+            .as_str()
+            .or_else(|| raw["finish_reason"].as_str())
         {
             blocks.push(Block::Stop(stop.into()));
         }

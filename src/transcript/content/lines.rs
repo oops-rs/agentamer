@@ -29,6 +29,7 @@ struct Identity {
     blocks: usize,
     session: Option<String>,
     child: bool,
+    reasoning: bool,
 }
 
 impl Identity {
@@ -55,9 +56,9 @@ impl Identity {
         let result = if let Some(line) = line {
             match source.runtime {
                 #[cfg(feature = "transcript-codex")]
-                Runtime::Codex => codex::project(line, base.clone(), out),
+                Runtime::Codex => codex::project(line, base.clone(), out, self.reasoning),
                 #[cfg(feature = "transcript-claude")]
-                Runtime::Claude => claude::project(line, base.clone(), out),
+                Runtime::Claude => claude::project(line, base.clone(), out, self.reasoning),
                 _ => return Err(Error::Unsupported),
             }
         } else {
@@ -276,18 +277,55 @@ fn header(
     Ok(first.bytes_read)
 }
 
+pub(super) fn json_at(
+    source: &Source,
+    offset: u64,
+    limits: Limits,
+) -> Result<ContentCursor, Error> {
+    let (mut file, meta) = jsonl::open(source)?;
+    if source.binding(&meta)? != source.check()? {
+        return Err(Error::Reset);
+    }
+    if offset > meta.len() {
+        return Err(Error::InvalidCursor);
+    }
+    let mut identity = Identity::default();
+    if offset > 0 {
+        let mut last = [0];
+        file.seek(SeekFrom::Start(offset - 1))
+            .map_err(|_| Error::Io)?;
+        file.read_exact(&mut last).map_err(|_| Error::Reset)?;
+        if last != *b"\n" {
+            return Err(Error::InvalidCursor);
+        }
+        header(&mut file, source, &meta, limits, &mut identity)?;
+    }
+    let cursor = identity.edge(&mut file, &meta, offset, Cut::Boundary)?;
+    let after = file.metadata().map_err(|_| Error::Io)?;
+    if after.len() < meta.len()
+        || (after.len() == meta.len() && meta.modified().ok() != after.modified().ok())
+    {
+        return Err(Error::Reset);
+    }
+    Ok(cursor)
+}
+
 pub(super) fn json_page(
     source: &Source,
     cursor: &ContentCursor,
     limits: Limits,
     reverse: bool,
+    reasoning: bool,
 ) -> Result<ContentPage, Error> {
     let (mut file, meta) = jsonl::open(source)?;
     if source.binding(&meta)? != source.check()? {
         return Err(Error::Reset);
     }
     let len = meta.len();
-    let mut identity = Identity::default();
+    let mut identity = Identity {
+        reasoning,
+        ..Identity::default()
+    };
     let mut page = ContentPage::default();
     let (edge, cut) = if cursor.version == 0 {
         if reverse {

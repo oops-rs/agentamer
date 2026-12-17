@@ -458,8 +458,9 @@ pub(super) fn project(
     line: &[u8],
     base: Event,
     out: &mut Vec<ContentRecord>,
+    reasoning: bool,
 ) -> Result<(), Diagnostic> {
-    projection::project(line, base, out)
+    projection::project(line, base, out, reasoning)
 }
 
 #[cfg(test)]

@@ -69,6 +69,31 @@ fn check_edge(
     Ok((id, tail))
 }
 
+pub(super) fn pending(status: i64) -> Option<bool> {
+    match status {
+        1 | 2 | 8 | 9 | 11 => Some(true),
+        3..=7 | 12 => Some(false),
+        _ => None,
+    }
+}
+
+// One step becomes its event and any result or interruption, in that order.
+pub(super) fn project(
+    row: &Record,
+    session: &str,
+    source: &Source,
+) -> (ContentRecord, Option<ContentRecord>) {
+    let decoded = row.decode(session, source, true);
+    let [first, second] = decoded.blocks;
+    let record = |event, blocks| {
+        let mut item = ContentRecord::new(event, blocks);
+        item.agy_step_pending = pending(row.status);
+        item
+    };
+    let primary = record(decoded.first, first);
+    (primary, decoded.second.map(|e| record(e, second)))
+}
+
 pub(in crate::transcript) fn verify_steps(
     source: &Source,
     cursor: &ContentCursor,
@@ -122,20 +147,8 @@ pub(in crate::transcript) fn content_page(
         if !edges.is_empty() && batch.bytes_read - start > limits.bytes as u64 {
             break;
         }
-        let decoded = row.decode(&id.0, source, true);
-        let [first, second] = decoded.blocks;
-        blocks += first.len() + second.len();
-        let record = |event, blocks| {
-            let mut item = ContentRecord::new(event, blocks);
-            item.agy_step_pending = match row.status {
-                1 | 2 | 8 | 9 | 11 => Some(true),
-                3..=7 | 12 => Some(false),
-                _ => None,
-            };
-            item
-        };
-        let primary = record(decoded.first, first);
-        let extra = decoded.second.map(|e| record(e, second));
+        let (primary, extra) = project(&row, &id.0, source);
+        blocks += primary.blocks.len() + extra.as_ref().map_or(0, |r| r.blocks.len());
         if edges.len() == width + 1 {
             edges.remove(if reverse { 0 } else { 1 });
         }

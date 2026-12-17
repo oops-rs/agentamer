@@ -200,6 +200,7 @@ pub(super) fn project(
     line: &[u8],
     mut base: Event,
     out: &mut Vec<ContentRecord>,
+    reasoning: bool,
 ) -> Result<(), Diagnostic> {
     let record = decode(line, &mut base)?;
     super::content::check_projection(&record)?;
@@ -208,7 +209,7 @@ pub(super) fn project(
         base.parent_id.clone_from(&leaf_id);
     }
     let begin = out.len();
-    projection::emit(&record, base, out)?;
+    projection::emit(&record, base, out, reasoning)?;
     for projected in &mut out[begin..] {
         projected.leaf_id.clone_from(&leaf_id);
         projected.origin = match record["type"].as_str() {

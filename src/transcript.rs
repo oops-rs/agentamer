@@ -5,7 +5,7 @@ use std::path::PathBuf;
 #[cfg(feature = "transcript-agy")]
 mod agy;
 #[cfg(all(feature = "transcript-agy", feature = "transcript-content"))]
-pub use agy::AgyToolArguments;
+pub use agy::{AgyChanges, AgyFollow, AgyToolArguments};
 #[cfg(feature = "transcript-claude")]
 mod claude;
 #[cfg(feature = "transcript-codex")]
@@ -111,6 +111,9 @@ pub enum Kind {
     Compaction(CompactionKind),
     RuntimeError,
     Diagnostic(Diagnostic),
+    /// Position of stored reasoning, without its content. Only content
+    /// readers emit it, after `ContentReader::reasoning_placeholders`.
+    Reasoning,
 }
 #[derive(Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]

@@ -161,13 +161,88 @@ pub struct ContentPage {
 }
 
 /// Short-lived view. Reading content requires calling this API explicitly.
-pub struct ContentReader<'a>(&'a Source);
+pub struct ContentReader<'a>(&'a Source, bool);
 impl Transcript {
     pub fn content(&self) -> ContentReader<'_> {
-        ContentReader(&self.source)
+        ContentReader(&self.source, false)
     }
 }
 impl ContentReader<'_> {
+    /// Also return an empty `Kind::Reasoning` record where Codex or Claude
+    /// stored reasoning, at the position and index the item occupies.
+    /// The record carries no text, summary, signature or size. Off by default.
+    pub fn reasoning_placeholders(mut self) -> Self {
+        self.1 = true;
+        self
+    }
+
+    /// A forward cursor at a JSONL line boundary, for example a byte offset
+    /// the application checkpointed after a complete line. `offset` must be
+    /// zero, or follow a newline within the current file. The cursor binds to
+    /// the bytes before it like any other edge. A Codex scope comes from the
+    /// first session header, as for `latest`.
+    #[cfg(any(feature = "transcript-codex", feature = "transcript-claude"))]
+    pub fn at_line(&self, offset: u64, limits: Limits) -> Result<ContentCursor, Error> {
+        if !matches!(self.0.runtime, Runtime::Codex | Runtime::Claude) {
+            return Err(Error::InvalidSource);
+        }
+        let binding = self.binding(&ContentCursor::default(), limits)?;
+        let mut cursor = lines::json_at(self.0, offset, limits)?;
+        if self.0.check()? != binding {
+            return Err(Error::Reset);
+        }
+        cursor.binding = Some(binding);
+        cursor.version = 1;
+        Ok(cursor)
+    }
+
+    /// Join an agy database after step index `after`, or before the first
+    /// step for None. Reads step shapes, not payloads. The first `poll_agy`
+    /// returns the pending and last W steps at or below `after` as
+    /// revisions. Join right after the snapshot the application rendered:
+    /// an earlier change becomes part of the baseline.
+    #[cfg(feature = "transcript-agy")]
+    pub fn agy_follow(&self, after: Option<u64>, limits: Limits) -> Result<AgyFollow, Error> {
+        if self.0.runtime != Runtime::Agy {
+            return Err(Error::InvalidSource);
+        }
+        let binding = self.binding(&ContentCursor::default(), limits)?;
+        let mut follow = agy::join(self.0, after, limits)?;
+        if self.0.check()? != binding {
+            return Err(Error::Reset);
+        }
+        follow.bind(binding)?;
+        Ok(follow)
+    }
+
+    /// Read agy steps that changed or arrived since `follow`, up to step
+    /// index `through` when given. Pending steps and the last W steps are
+    /// reread and returned again whenever their row changes. Every other
+    /// consumed step is checked on each call without reading its blobs:
+    /// a changed type, status or payload length, a deleted step or a step
+    /// inserted at or below the edge returns Reset. Metadata-only writes to
+    /// those steps are ignored, and so is an equal-length payload edit.
+    #[cfg(feature = "transcript-agy")]
+    pub fn poll_agy(
+        &self,
+        follow: &AgyFollow,
+        through: Option<u64>,
+        limits: Limits,
+    ) -> Result<AgyChanges, Error> {
+        if self.0.runtime != Runtime::Agy {
+            return Err(Error::InvalidSource);
+        }
+        let binding = self.binding(&ContentCursor::default(), limits)?;
+        let mut state = follow.clone();
+        state.bind(binding)?;
+        let mut changes = agy::follow(self.0, &state, through, limits)?;
+        if self.0.check()? != binding {
+            return Err(Error::Reset);
+        }
+        changes.next.bind(binding)?;
+        Ok(changes)
+    }
+
     pub fn poll(&self, cursor: &ContentCursor, limits: Limits) -> Result<ContentPage, Error> {
         self.read(cursor, limits, false)
     }
@@ -219,7 +294,7 @@ impl ContentReader<'_> {
             #[cfg(feature = "transcript-agy")]
             Runtime::Agy => agy::content_page(source, cursor, limits, reverse)?,
             #[cfg(any(feature = "transcript-codex", feature = "transcript-claude"))]
-            Runtime::Codex | Runtime::Claude => json_page(source, cursor, limits, reverse)?,
+            Runtime::Codex | Runtime::Claude => json_page(source, cursor, limits, reverse, self.1)?,
             #[allow(unreachable_patterns)]
             _ => return Err(Error::Unsupported),
         };
