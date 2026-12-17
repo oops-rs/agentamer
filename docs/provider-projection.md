@@ -16,6 +16,10 @@ summary text out of search, logs and stored checkpoints.
   [model IDs](https://platform.claude.com/docs/en/about-claude/models/overview).
   Missing, legacy and unknown IDs, empty thinking and redacted blocks
   produce empty placeholders. An ID cannot verify account settings.
+  Keep new IDs disabled until reviewed. A family prefix cannot establish
+  how an unknown version or a proxy stored its thinking. For each model
+  addition, verify the standard provider behavior and extend the positive
+  and negative cases in `tests/provider_projection.rs`.
 * Antigravity planner thinking stays excluded. The
   [Gemini API](https://ai.google.dev/gemini-api/docs/thinking#summaries)
   describes thought summaries, but the
@@ -25,6 +29,7 @@ summary text out of search, logs and stored checkpoints.
 
 For a known Codex shell call, use the result's `event.exit_code` and
 `codex_shell_output()`. The accessor joins output blocks with newlines
-and strips a leading Chunk ID envelope through the Final output or Output
-delimiter. A bare exit line stays in the body and supplies no exit code.
+and strips a leading Chunk ID envelope through the first standalone
+`Final output:` or `Output:` line within the first eight lines, before any
+blank line. Later markers in the body are preserved. A bare exit line stays in the body and supplies no exit code.
 The original `Block::Output` values remain available for exact replay.

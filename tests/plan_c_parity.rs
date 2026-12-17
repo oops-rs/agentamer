@@ -9,7 +9,7 @@
 use agentamer::transcript::*;
 use std::{fs, path::PathBuf};
 
-fn compare(reader: &Transcript, name: &str) {
+fn compare(reader: &Transcript, name: &str, session: &str, headerless_rows: Option<usize>) {
     let view = reader.content().reasoning_summaries();
     let limit = Limits::default();
     let meta = reader.poll(&Cursor::default(), limit).unwrap();
@@ -43,9 +43,23 @@ fn compare(reader: &Transcript, name: &str) {
                 page.content.next.line_boundary(),
                 content.next.line_boundary()
             );
-            if name == "codex-headerless" {
-                assert!(events.is_empty() && records.is_empty());
-                assert!(page.content.next.session_id().is_some());
+            if let Some(rows) = headerless_rows {
+                let prompts: &[&str] = match rows {
+                    3 => &[], // 8e226571 contains only foreign rows.
+                    5 => &["own thread prompt", "unscoped prompt"],
+                    _ => panic!("unknown headerless fixture"),
+                };
+                assert_eq!(events.len(), prompts.len());
+                assert_eq!(records.len(), prompts.len());
+                for ((event, record), prompt) in events.iter().zip(&records).zip(prompts) {
+                    assert_eq!(record.blocks, [Block::Text((*prompt).into())]);
+                    assert_eq!(record.event.position, event.position);
+                    assert_eq!(record.event.session_id.as_deref(), Some(session));
+                    assert_eq!(event.session_id.as_deref(), Some(session));
+                }
+                assert_eq!(view.latest(limit).unwrap().records, records);
+                assert_eq!(page.content.next.session_id(), Some(session));
+                assert_eq!(page.metadata.next.session_id(), Some(session));
             }
             assert_eq!(events, meta.events);
             assert_eq!(records, content.records);
@@ -64,7 +78,7 @@ fn compare(reader: &Transcript, name: &str) {
 }
 
 #[test]
-#[ignore = "requires SENATE_PARITY_DIR exported from Senate 8e226571"]
+#[ignore = "requires SENATE_PARITY_DIR exported from Senate 8e226571 or 02681471"]
 fn replay_senate_snapshots() {
     let root = PathBuf::from(std::env::var_os("SENATE_PARITY_DIR").unwrap());
     for (name, count) in [
@@ -89,6 +103,13 @@ fn replay_senate_snapshots() {
             compare(
                 &Transcript::open(source.expect_session(session)).unwrap(),
                 name,
+                session,
+                (name == "codex-headerless").then(|| {
+                    fs::read_to_string(path.with_extension("jsonl"))
+                        .unwrap()
+                        .lines()
+                        .count()
+                }),
             );
         }
     }

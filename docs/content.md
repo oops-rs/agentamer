@@ -48,7 +48,7 @@ return SessionMismatch instead of joining the view. For agy use
 [`poll_agy`](content-agy.md#following-a-live-database).
 For JSONL, `view.at_end(limit)` seeks to the byte after the last newline,
 or zero if there is none. It scans the unfinished suffix backwards in bounded
-chunks, so a long suffix can take more than one byte budget. Cold Codex seeks
+chunks of up to `min(limit.bytes, 8192)` bytes, so a long suffix can take more than one byte budget. Cold Codex seeks
 also inspect a bounded first line for scope. `cursor.line_boundary()` returns
 a byte offset only for a complete edge. Store the opaque cursor for validation.
 An offset imported with `at_line` binds to today's bytes, with no proof that
@@ -75,6 +75,8 @@ cargo run --locked --no-default-features --features transcript-content,transcrip
 Use `view.poll_both(&BothCursor::default(), limit)` when the same consumer
 needs both projections. Keep the returned `next` with both sets of derived
 state. Poll again while `more` is true, even if one projection was empty.
+If either projection fails, the whole poll fails and neither cursor advances.
+In-band diagnostics still belong to their individual projections.
 JSONL shares the line scan, envelope and JSON tree. SQLite merges steps and
 generations in one read transaction and shares each buffered step. The two
 decoders can still classify that step differently. This API does not track

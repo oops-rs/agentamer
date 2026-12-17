@@ -8,8 +8,7 @@ clones is safe, but only one call gets the saved cache.
 ## What is checked
 
 The [follow contract](content-agy.md#following-a-live-database) still
-applies. The implementation below supersedes the description of an
-unconditional shape scan. A tracked step is always read by index. For
+applies. A tracked step is always read by index. For
 settled rows the evidence remains index, type, status, format and payload
 length. Deletion, backfill or a changed shape returns `Reset`. An
 equal-length payload replacement or metadata-only edit outside the
@@ -17,15 +16,33 @@ tracked set remains invisible. This includes changes to projected
 metadata. Use a fresh scan when those edits matter. As before, digests
 and SQLite consistency checks assume ordinary SQLite writers and a
 trusted database directory. They cannot authenticate files against
-tampering.
+tampering. Replacing a database in place outside SQLite can leave its
+shared-memory header unchanged. Before reusing a connection, the reader
+checks main-file length and modification time, Unix change time where
+available, and the WAL header. A mismatch discards the connection and
+validation cache. These checks cannot prove continuity for arbitrary
+external rewrites. Stop the watcher and rebuild after such a replacement.
 
 ## Live state and costs
 
 A live continuation may retain a read-only SQLite connection with its
 page cache. It holds no transaction between polls. The auxiliary Rust
 cache contains page numbers, counts, child links and per-index shape
-digests. Neither cache is serialized. Drop the continuation to release
-the connection and its cached pages. The serialized fields and the
+digests. Neither cache is serialized.
+
+Keep a live follow only for an active Watch. A shared SQLite lock can
+prevent checkpoint-on-close and removal of `-wal` and `-shm` sidecars.
+A journal mode change can return `SQLITE_BUSY`. An unlinked file can
+continue using disk space on Unix, and other systems can refuse a rename
+or deletion. Allow for three open file descriptors, a shared-memory
+mapping, and roughly 2 MiB of SQLite page cache in addition to the Rust
+maps. Actual use depends on the platform and database.
+
+Call `follow.release_cache()` on the latest continuation when idle. It
+releases the idle cache shared by all clones and preserves the checkpoint.
+Dropping every clone also releases it. An in-flight poll can still return a
+new continuation with its own cache. After release, the next poll rebuilds
+validation state from the saved checkpoint. The serialized fields and the
 `bytes_read` accounting for fetched tracked and new blobs are unchanged.
 Measure SQLite and WAL reads separately.
 
@@ -59,8 +76,14 @@ The optimization starts from a fully consumed table with an integer
 rowid alias. Every old interior child must remain in place. Newly
 referenced leaves must have frames. Rewritten leaves supply physical
 rowids and counts, while SQLite supplies all row values. Overflow pages
-are tracked because a trailing column can live there. A modified known
-overflow page forces a scan.
+are tracked because a trailing column can live there. During initial traversal, the cell rank in the ordered tree identifies
+the step key owning each chain. For rewritten leaves, detach the affected
+old chains before rebuilding from current cell pointers, WAL frames and
+unchanged links. A page can then be reused by a different step in the same
+commit. A write to a still-referenced overflow page also rechecks its owner
+even if the leaf was untouched. Unreferenced pages need no shape check.
+Missing links, duplicate ownership or inconsistent structure force a scan.
+See the [pending step benchmark](plan-c-bench/churn.md).
 
 The net increase in leaf cell count must equal the number of keys above
 the old edge. All keys at or below that edge in rewritten leaves must

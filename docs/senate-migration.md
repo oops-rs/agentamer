@@ -1,6 +1,10 @@
 # Senate adoption and differential checks
 
-## Plan C validation against Senate 8e226571
+## Plan C validation
+
+The Senate references `8e226571` and `02681471` are on the local
+`feat/native-reader-retirement` branch. The original measurements use
+`8e226571`. The second revision extends the headerless fixture.
 
 Use [joint polling](content.md#joint-forward-scans) to rebuild search
 documents and usage together. Keep the reducer, authorization and durable
@@ -9,6 +13,15 @@ for redacted blocks. Rebuild on parser revision changes. Keep live Watch
 state in memory between refreshes for [agy acceleration](agy-follow-live.md).
 See [reader measurements](plan-c-bench/README.md) for the cost of losing
 the live cache and the first append after a checkpoint.
+
+During migration, `poll_agy(&follow, Some(native_high), limits)` can stop
+before the actual table end. While later rows exist, the reader cannot
+prove deletion coverage by comparing the whole tree to the consumed count.
+A changed database during partial catch-up can therefore require a full
+scan of consumed step shapes on each changed poll, even after reaching
+`native_high`. Keep the bound while synchronizing with a native snapshot.
+Once Watch owns the stream, drain to the actual end with `None` and reuse
+the live continuation. Call `release_cache()` when Watch becomes idle.
 
 In a temporary Senate checkout the workspace Cargo patch pointed at this
 local crate. All 61 enabled Timeline tests passed. For the synthetic
@@ -29,7 +42,9 @@ exercise the following intentional differences.
 
 * The registered Codex ID in the headerless fixture matches none of its
   three rows. The scoped reader returns an empty page with that session.
-  The old native reader displayed all three. The sparse child fixture
+  The old native reader displayed all three. In the updated five-row
+  fixture the scoped reader retains only rows two and four, the registered
+  prompt and the unscoped prompt, in order. The sparse child fixture
   preserves the parent's scope across resume.
 * The host leaves reasoning slots empty. Claude redacted blocks reserve
   a position, shifting later document IDs relative to the native fixture.
