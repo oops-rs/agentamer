@@ -1,7 +1,8 @@
 //! Follow one agy database forward. Pending steps and the last W steps are
 //! reread by index and returned again when their row changes. Every other
-//! consumed step adds only its shape to a running sum, which each poll
-//! recomputes from SQLite record headers without reading blobs.
+//! consumed step adds only its shape to a running sum, checked against
+//! changed rows or a full scan of SQLite record headers.
+mod live;
 use super::pages::{pending, project};
 use super::*;
 
@@ -23,6 +24,8 @@ pub struct AgyFollow {
     // Ascending indexes and row digests of pending and recent steps.
     tracked: Vec<(i64, [u8; 16])>,
     settled: Sum,
+    #[serde(skip)]
+    live: live::Live,
 }
 
 impl AgyFollow {
@@ -102,15 +105,15 @@ struct Seen {
 // The shape is index, type, status, format and payload length. Metadata
 // and the side columns are excluded: agy rewrites whole rows and fills
 // timing, usage and credit metadata around completion.
-fn shapes(tx: &Connection, high: i64, mut each: impl FnMut(Seen)) -> Result<(), Error> {
+fn shapes(tx: &Connection, low: i64, high: i64, mut each: impl FnMut(Seen)) -> Result<(), Error> {
     let mut query = tx
         .prepare(
             "SELECT idx,step_type,status,step_format,coalesce(length(step_payload),-1),
              coalesce(length(metadata),0)+coalesce(length(step_payload),0)
-             FROM steps WHERE idx<=?1 ORDER BY idx",
+             FROM steps WHERE idx>=?1 AND idx<=?2 ORDER BY idx",
         )
         .map_err(sql)?;
-    let mut rows = query.query([high]).map_err(sql)?;
+    let mut rows = query.query([low, high]).map_err(sql)?;
     while let Some(row) = rows.next().map_err(sql)? {
         each(Seen {
             idx: row.get(0).map_err(sql)?,
@@ -128,7 +131,14 @@ fn shapes(tx: &Connection, high: i64, mut each: impl FnMut(Seen)) -> Result<(), 
 // Keep the last W rows and the newest pending rows within the count and
 // byte budgets. Sum everything else, including unknown statuses: status
 // is part of the shape, so a later change still returns Reset.
-fn settle(rows: Vec<Seen>, width: usize, budget: u64, sum: &mut Sum) -> Vec<(i64, [u8; 16])> {
+fn settle(
+    rows: Vec<Seen>,
+    width: usize,
+    budget: u64,
+    sum: &mut Sum,
+    cache: Option<&mut live::Cache>,
+) -> Vec<(i64, [u8; 16])> {
+    let mut cache = cache;
     let recent = rows.len().saturating_sub(width);
     let (mut count, mut bytes) = (rows.len() - recent, 0u64);
     let mut keep = vec![false; rows.len()];
@@ -148,6 +158,9 @@ fn settle(rows: Vec<Seen>, width: usize, budget: u64, sum: &mut Sum) -> Vec<(i64
         if keep {
             tracked.push((row.idx, row.mark));
         } else {
+            if let Some(c) = cache.as_deref_mut() {
+                c.remember(&row);
+            }
             sum.add(&row);
         }
     }
@@ -183,7 +196,7 @@ pub(in crate::transcript) fn join(
     let mut held = Vec::new();
     let mut recent = VecDeque::new();
     let mut settled = Sum::default();
-    shapes(&tx, high, |row| {
+    shapes(&tx, 0, high, |row| {
         recent.push_back(row);
         if recent.len() > source.step_window
             && let Some(old) = recent.pop_front()
@@ -196,7 +209,13 @@ pub(in crate::transcript) fn join(
         }
     })?;
     held.extend(recent);
-    follow.tracked = settle(held, source.step_window, limits.bytes as u64, &mut settled);
+    follow.tracked = settle(
+        held,
+        source.step_window,
+        limits.bytes as u64,
+        &mut settled,
+        None,
+    );
     follow.settled = settled;
     follow.high = Some(high);
     Ok(follow)
@@ -218,26 +237,77 @@ pub(in crate::transcript) fn follow(
         return Err(Error::InvalidCursor);
     }
     let right = through.map_or(i64::MAX, |t| i64::try_from(t).unwrap_or(i64::MAX));
-    let mut db = open(source, limits)?;
+    // Open afresh to enforce all source, sidecar and limit checks. Use the
+    // previous connection only for a comparable data_version, never an
+    // open transaction between calls. Clones and retries may lose the
+    // accelerator and must work identically with a full scan.
+    let mut cache = state.live.take().unwrap_or_default();
+    let probe = open(source, limits)?;
+    let mut db = match cache.db.take() {
+        Some(db) => db,
+        None => open(source, limits)?,
+    };
+    // Avoid opening the WAL separately on idle and catch-up calls.
+    // A writer racing this preliminary check still changes the version
+    // inside the transaction and forces a scan.
+    let likely_idle = cache.version.is_some() && cache.version == live::version(&db);
+    let before = if likely_idle {
+        None
+    } else {
+        live::stamp(&probe, source)
+    };
     let tx = db.transaction().map_err(sql)?;
     let id = root(&tx, source)?;
     if state.identity.as_ref().is_some_and(|old| old != &id) {
         return Err(Error::Reset);
     }
-    // Every consumed step outside the tracked set must keep its shape.
-    if let Some(high) = state.high {
-        let mut sum = Sum::default();
-        let mut tracked = state.tracked.iter().map(|t| t.0).peekable();
-        shapes(&tx, high, |row| {
-            while tracked.next_if(|&t| t < row.idx).is_some() {}
-            if tracked.next_if_eq(&row.idx).is_none() {
-                sum.add(&row);
+    let version = live::version(&tx);
+    let unchanged = version.is_some() && version == cache.version;
+    let stamp = if unchanged {
+        cache.stamp
+    } else {
+        before.filter(|s| Some(*s) == live::stamp(&probe, source))
+    };
+    if !unchanged {
+        let changed = match (cache.stamp, stamp) {
+            (Some(old), Some(new)) if old != new && cache.complete(state) => cache
+                .tree
+                .as_mut()
+                .and_then(|tree| tree.changed(&tx, source, old, new, state)),
+            _ => None,
+        };
+        // A fully checkpointed reader can hold a main-file read lock
+        // while a writer recycles the WAL. Reject an unstable delta.
+        if let Some(keys) = changed.filter(|_| stamp == live::stamp(&probe, source)) {
+            // The row count proof excludes deletions. Every rewritten key
+            // inside the old edge must also have existed with this shape.
+            for idx in keys {
+                if state.tracked.binary_search_by_key(&idx, |t| t.0).is_err() {
+                    let mut same = false;
+                    shapes(&tx, idx, idx, |row| same = cache.matches(&row))?;
+                    if !same {
+                        return Err(Error::Reset);
+                    }
+                }
             }
-        })?;
-        if sum != state.settled {
-            return Err(Error::Reset);
+        } else if let Some(high) = state.high {
+            cache = live::Cache::default();
+            let mut sum = Sum::default();
+            let mut tracked = state.tracked.iter().map(|t| t.0).peekable();
+            shapes(&tx, 0, high, |row| {
+                while tracked.next_if(|&t| t < row.idx).is_some() {}
+                if tracked.next_if_eq(&row.idx).is_none() {
+                    cache.remember(&row);
+                    sum.add(&row);
+                }
+            })?;
+            if sum != state.settled {
+                return Err(Error::Reset);
+            }
         }
     }
+    cache.version = version;
+    cache.stamp = stamp;
     let mut batch = Batch::default();
     let mut out = AgyChanges::default();
     let record_bytes = limits.record_bytes as i64;
@@ -303,7 +373,13 @@ pub(in crate::transcript) fn follow(
     // Rows ascend. Steps at or below the old edge that are not in `rows`
     // are already summed, and none of them is among the last W.
     let mut settled = state.settled;
-    let tracked = settle(rows, source.step_window, limits.bytes as u64, &mut settled);
+    let tracked = settle(
+        rows,
+        source.step_window,
+        limits.bytes as u64,
+        &mut settled,
+        Some(&mut cache),
+    );
     out.more = tx
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM steps WHERE idx>?1 AND idx<=?2)",
@@ -311,7 +387,26 @@ pub(in crate::transcript) fn follow(
             |r| r.get(0),
         )
         .map_err(sql)?;
+    if !out.more
+        && stamp.is_some()
+        && !cache.attempted
+        && settled.0 <= live::MAX as u64
+        && (right == i64::MAX
+            || !tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM steps WHERE idx>?1)",
+                    [right],
+                    |r| r.get::<_, bool>(0),
+                )
+                .map_err(sql)?)
+    {
+        cache.attempted = true;
+        cache.tree = live::Tree::load(&tx);
+    }
+    tx.rollback().map_err(sql)?;
+    cache.db = Some(db);
     out.next = AgyFollow {
+        live: live::Live::save(cache),
         binding: None,
         identity: Some(id),
         high,
