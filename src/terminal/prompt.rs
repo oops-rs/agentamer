@@ -420,7 +420,7 @@ pub enum PermissionChoice {
 /// Why a choice cannot be made on this screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoChoice {
-    /// The bottom of the screen is not Claude Code's permission dialog.
+    /// The requested dialog is absent or ambiguous at the bottom of the screen.
     NotShown,
     /// The dialog offers no such option (not every prompt has "always").
     NoOption,
@@ -453,6 +453,61 @@ pub fn permission_key(rows: &[String], choice: PermissionChoice) -> Result<char,
         .find(|(_, label)| wanted(label))
         .ok_or(NoChoice::NoOption)?;
     char::from_digit(*n, 10).ok_or(NoChoice::NotShown)
+}
+
+/// Encode a person's explicit answer to Claude Code's folder trust dialog.
+/// Pass true for trust and false for exit. A numbered choice takes a digit
+/// alone. Otherwise move from the visible highlight and press Enter.
+/// Inspect the current screen immediately before writing the returned bytes.
+/// Screen text alone cannot establish which program drew the dialog.
+pub fn trust_keys(rows: &[String], trust: bool) -> Result<Vec<u8>, NoChoice> {
+    fn choice(row: &str) -> (&str, bool) {
+        match row.strip_prefix(SELECTED) {
+            Some(rest) => (rest.trim_start(), true),
+            None => (row, false),
+        }
+    }
+
+    // Match the suffix so an old choice above newer output cannot be used.
+    let mut bottom = rows
+        .iter()
+        .rev()
+        .skip_while(|row| row.trim().is_empty())
+        .take(BOTTOM_ROWS)
+        .map(|row| row.trim_matches(|c: char| c == '│' || c.is_whitespace()))
+        .filter(|row| !row.is_empty())
+        .peekable();
+    let frame = |row: &&str| row.starts_with(['╰', '└']) && is_horizontal_rule(row);
+    bottom.next_if(frame);
+    if bottom
+        .next_if(|row| row.eq_ignore_ascii_case("enter to confirm · esc to cancel"))
+        .is_some()
+    {
+        bottom.next_if(frame);
+    }
+    let (second, lower) = choice(bottom.next().ok_or(NoChoice::NotShown)?);
+    let (first, upper) = choice(bottom.next().ok_or(NoChoice::NotShown)?);
+    if upper == lower {
+        return Err(NoChoice::NotShown);
+    }
+    match (bottom.next(), first, second) {
+        (Some("Do you trust the files in this folder?"), "1. Yes, proceed", "2. No, exit") => {
+            Ok(vec![if trust { b'1' } else { b'2' }])
+        }
+        (
+            Some("Quick safety check: Is this a project you created or one you trust?"),
+            "No, exit",
+            "Yes, I trust this folder",
+        ) => {
+            let mut keys = Vec::new();
+            if trust != lower {
+                keys.extend_from_slice(if trust { b"\x1b[B" } else { b"\x1b[A" });
+            }
+            keys.push(b'\r');
+            Ok(keys)
+        }
+        _ => Err(NoChoice::NotShown),
+    }
 }
 
 // Both wire formats contain only decimal u64 fields. Keep the JSON codec
@@ -776,6 +831,96 @@ mod tests {
     }
 
     #[test]
+    fn trust_answers_follow_the_highlight_and_dialog_style() {
+        for (question, first, second, numbered) in [
+            (
+                "Do you trust the files in this folder?",
+                "1. Yes, proceed",
+                "2. No, exit",
+                true,
+            ),
+            (
+                "Quick safety check: Is this a project you created or one you trust?",
+                "No, exit",
+                "Yes, I trust this folder",
+                false,
+            ),
+        ] {
+            for lower in [false, true] {
+                let top = format!("{} {first}", if lower { " " } else { "❯" });
+                let bottom = format!("{} {second}", if lower { "›" } else { " " });
+                let plain = screen(&[question, "", &top, &bottom]);
+                let boxed = screen(&[
+                    "╭────────────╮",
+                    &format!("│ {question} │"),
+                    "│            │",
+                    &format!("│ {top} │"),
+                    &format!("│ {bottom} │"),
+                    "╰────────────╯",
+                    " Enter to confirm · Esc to cancel",
+                    "",
+                ]);
+                for mut rows in [plain, boxed] {
+                    let (yes, no): (&[u8], &[u8]) = match (numbered, lower) {
+                        (true, _) => (b"1", b"2"),
+                        (false, true) => (b"\r", b"\x1b[A\r"),
+                        (false, false) => (b"\x1b[B\r", b"\r"),
+                    };
+                    assert_eq!(trust_keys(&rows, true), Ok(yes.to_vec()));
+                    assert_eq!(trust_keys(&rows, false), Ok(no.to_vec()));
+                    assert_eq!(
+                        permission_key(&rows, PermissionChoice::Once),
+                        Err(NoChoice::NotShown)
+                    );
+                    rows.push("❯ ".into());
+                    assert_eq!(trust_keys(&rows, true), Err(NoChoice::NotShown));
+                    rows.extend(std::iter::repeat_n("output".into(), BOTTOM_ROWS));
+                    assert_eq!(trust_keys(&rows, false), Err(NoChoice::NotShown));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn trust_requires_the_exact_question_options_and_one_selection() {
+        let q = "Quick safety check: Is this a project you created or one you trust?";
+        let yes = "Yes, I trust this folder";
+        for rows in [
+            screen(BASH_DIALOG),
+            screen(&[
+                "Do you want to proceed?",
+                "❯ 1. Yes, proceed",
+                "2. No, exit",
+            ]),
+            screen(&[
+                "Example: Do you trust the files in this folder?",
+                "❯ 1. Yes, proceed",
+                "2. No, exit",
+            ]),
+            screen(&[
+                "Do you trust the files in this folder?",
+                "❯ 1. Yes",
+                "2. No, exit",
+            ]),
+            screen(&[q, "No, exit", yes]),
+            screen(&[q, "❯ No, exit", "❯ Yes, I trust this folder"]),
+            screen(&[q, "❯ No, exit", "Yes, I trust this folder forever"]),
+            screen(&[q, "❯ No, exit", yes, "Another choice"]),
+            screen(&[
+                q,
+                "❯ No, exit",
+                yes,
+                "enter to confirm · esc to cancel",
+                "New output",
+            ]),
+        ] {
+            for trust in [true, false] {
+                assert_eq!(trust_keys(&rows, trust), Err(NoChoice::NotShown));
+            }
+        }
+    }
+
+    #[test]
     fn other_menus_are_not_permission_dialogs() {
         // The trust question at startup has a Yes, but its options are not
         // a permission dialog's.
@@ -797,6 +942,7 @@ mod tests {
             permission_key(&hooks, PermissionChoice::Deny),
             Err(NoChoice::NotShown)
         );
+        assert_eq!(trust_keys(&hooks, true), Err(NoChoice::NotShown));
         // An idle prompt, and a dialog scrolled away.
         assert_eq!(
             permission_key(&screen(&["> "]), PermissionChoice::Once),
