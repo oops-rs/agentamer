@@ -17,20 +17,71 @@ fresh read-only transaction. Ordinary SQLite coordination may create
   the native index. Index 0 holds the first event and index 1 any result or
   interruption. These pairs stay together even at a one-step limit.
   Cleared or internal rows can have empty blocks. SQLite exposes committed
-  rows and pending is false even when a tool is still running.
+  rows. Page `pending` remains false. The per-record `agy_step_pending`
+  describes the stored status column. Codes 1, 2, 8, 9 and 11 are pending,
+  3 through 7 and 12 are settled. Other codes give None. Settled steps
+  can still change. This field says nothing about task success.
 * The page admits one whole step for progress. The byte budget counts
-  metadata plus payload. `bytes_read` also counts up to one lookahead,
-  two verification rows and, on reverse reads, one predecessor for the earlier
-  edge. Forward reads reuse the already verified predecessor in the same
-  SQLite transaction. Each
-  is capped by `record_bytes`. Oversized blobs are skipped in SQL.
-  SQLite page traffic and root identity checks are outside this count.
-* Keep `record_bytes` fixed. The forward cursor verifies the last two
-  steps when available. The reverse cursor verifies the first step and
-  its predecessor. A changed digest, missing anchor or changed root
-  identity requires rebuilding on `Reset`. Same-size edits to skipped
-  blobs and changes outside these windows can escape detection. Rescan
-  for exact reconciliation. Cursors contain sensitive equality evidence.
+  metadata plus payload. With window W, `bytes_read` also counts up to
+  one lookahead, W verification rows and, on reverse reads, up to W−1
+  predecessors for the earlier edge. Forward reads reuse the verified
+  predecessors. Each read is capped by `record_bytes`. Oversized blobs
+  are skipped in SQL. SQLite page traffic, index lookups and root
+  identity checks are outside this count.
+
+## Choosing a step window
+
+By default each continuation still checks two steps. For a watcher that
+must detect completion or a same-size edit three rows back, opt in at
+open time. Choose a width from 2 through 64 and keep the product of
+width and `record_bytes` within 64 MiB. With the default record limit
+the largest width is eight. Keep the record limit fixed. Changing the
+width invalidates both cursor bindings. Rebuild each projection separately.
+
+```rust
+use agentamer::transcript::*;
+
+fn check_page(path: &std::path::Path) -> Result<(), Error> {
+    let source = Source::agy_database(path).agy_step_window(3);
+    let transcript = Transcript::open(source)?;
+    let view = transcript.content();
+    let limit = Limits { records: 3, ..Limits::default() };
+    let page = view.latest(limit)?;
+    if !page.records.is_empty() {
+        // Retain this edge with the corresponding projection.
+        let saved = page.next;
+        // Later, even if the live edge has advanced far past this page.
+        view.verify_agy_steps(&saved, limit)?;
+    }
+    Ok(())
+}
+```
+
+`next` covers up to W consecutive stored steps ending at the highest
+returned step. `earlier` covers the first step of the page and its preceding
+neighbors. Sparse indices are valid. In extended content windows (W > 2)
+a full window also checks the immediately preceding index. This catches
+insertions between adjacent full pages without hashing another payload.
+A short window checks back to the start. The predecessor's body is outside
+the window. Default-width cursors retain the original two-row contract.
+
+For a bounded check of older work, retain a nonempty page's `next` and
+call `verify_agy_steps` with the same source and limits. It checks only
+the recorded window, returns fetched blob bytes and never reads newer
+payloads or advances the live cursor. It rejects default, empty and reverse
+edges. A saved edge can protect a pending tool even after many appends.
+Use pages of at most W steps to cover an entire page. For default W=2
+use one-step pages if inter-page gaps matter. A consumer can check a
+bounded number of retained edges per refresh. Its storage and detection
+delay scale with how many edges it retains and how often it checks them.
+
+On `Reset`, discard the affected projection, reauthorize and rebuild.
+Independent checks do not create a frozen snapshot. No revision log exists
+in this schema. Changes outside checked ranges, insertions before a full
+default window and equal-size edits to skipped blobs can escape detection.
+Use a fresh scan for full reconciliation. Keep cursors private.
+
+See [synthetic controls and timings](agy-reconciliation.md).
 
 ## Projection evidence
 
@@ -59,8 +110,14 @@ databases, including the 65,536-byte user fixture in `transcript_bench.rs`.
   only on the call after raw arguments. Duplicate, wrong-wire or invalid
   UTF-8 cwd fields are skipped when the message framing is valid.
   Step error 31.1 remains separate from output. JSON-only commands,
-  edit paths, targets and replacements remain in raw Arguments. There is
-  no JSON dependency in this feature pair. No separate stderr is inferred.
+  edit paths, targets and replacements remain in raw Arguments. For
+  recognized tools, consumers with serde_json can explicitly read an
+  argument object using `serde_json::from_str::<AgyToolArguments>(raw).ok()`.
+  Check the tool name and object shape first. Keep decoder errors private.
+  The type selects CommandLine, Cwd, Path, Target, Replacement, Query/query,
+  URL/url, Prompt and Role. A requested edit does not prove application.
+  Keep requested command and directory separate from typed result evidence.
+  There is no new JSON dependency. No separate stderr is inferred.
 * Common Media uses MIME 1 and URI 5, source URI 25 or media ID 8.
   References are opaque. Inline bytes, thumbnails, opaque blobrefs,
   structured results, separate SQL detail columns and child trajectories

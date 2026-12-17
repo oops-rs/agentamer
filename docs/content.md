@@ -121,7 +121,8 @@ derived state for that source, reauthorize and rebuild. A missing file,
 busy database or failed read leaves the caller's cursor unchanged.
 JSONL checks identity, length, equal-length modification time and SHA-256
 anchors over the first and preceding 512 bytes. SQLite rechecks adjacent
-row digests. Arbitrary old in-place edits, timestamp preservation and
+row digests. The [agy reader](content-agy.md) can extend its default
+two-step window and separately verify saved forward edges. Arbitrary old in-place edits, timestamp preservation and
 backfills outside the reconciliation window require a fresh scan. Polling
 different pages is not a single frozen snapshot.
 

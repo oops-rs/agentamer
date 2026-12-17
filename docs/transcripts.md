@@ -93,6 +93,12 @@ a batch against already advanced statistics can duplicate counts. The
 aggregate replays at most 256 recent requests and boundaries on a correction.
 Keep a consumer-owned ID index for exact whole-history deduplication.
 
+A readable cursor does not establish that previously stored conclusions are
+correct. See [Codex checkpoint migration](content-codex.md#upgrading-codex-metadata-checkpoints)
+for the 0.2 sparse child-resume case. For mutable SQLite steps choose a
+[step window](content-agy.md#choosing-a-step-window) before committing any state.
+Keep metadata aggregates and content projections independently versioned.
+
 Reset means discard the cursor and aggregates together, reauthorize the
 source and rescan. A missing file, busy DB or I/O error leaves the input
 cursor unchanged. JSONL continuity checks path, runtime, expected identity,

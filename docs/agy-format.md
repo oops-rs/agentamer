@@ -82,7 +82,10 @@ input group uses proto3 zero defaults for omitted parts of the sum.
   order unknown. No timestamp sorting. A late crossing or unanchored generation
   immediately following a previously emitted step requires a reset. Inconsistent
   associations within a single scan can be unsupported.
-* Each poll rechecks the last two consumed rows per table using truncated
+* By default each poll rechecks the last two consumed rows per table.
+  `Source::agy_step_window(W)` expands only the step checks to W rows.
+  Use 2–64 rows and W × record_bytes ≤ 64 MiB. Generation checks remain
+  at two. A width change requires rebuilding. The checks use truncated
   SHA-256 digests, including status and available blob data. A changed tail
   or replaced identity returns Reset. Discard prior aggregates and rescan.
   Keep record_bytes fixed. Mutable rows outside this horizon, backfills into
@@ -92,7 +95,7 @@ input group uses proto3 zero defaults for omitted parts of the sum.
   Cursor digests are sensitive equality evidence. Keep them private.
 * The payload budget allows progress on one whole record and an additional
   merge lookahead. In addition to the requested rows and bytes, allow at
-  most two lookahead rows and four reconciliation rows, each bounded by
+  most two lookahead rows and W + 2 reconciliation rows, each bounded by
   record_bytes. bytes_read counts fetched payload and metadata blobs,
   including rechecks, excluding schema queries, trajectory identity and
   SQLite page overhead. Two identity/schema SELECTs, two stream SELECTs

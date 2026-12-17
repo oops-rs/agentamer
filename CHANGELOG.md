@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Added opt-in bounded agy step checks and revalidation of retained content
+  windows. The default remains two steps. A width change requires a rebuild.
+- Exposed agy step activity, typed command working directories and a Serde
+  view of requested tool fields. Added Claude leaf IDs and distinct origins
+  for stored and injected summaries. Existing metadata APIs remain separate.
+- Documented the need to rebuild potentially misclassified Codex 0.2
+  checkpoints and the distinction between physical positions and UI numbering.
+
 ## 0.3.0 (local release candidate)
 
 - Added explicit content pages for selected Codex, Claude and agy sources.
