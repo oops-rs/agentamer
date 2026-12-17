@@ -117,6 +117,10 @@ fn codex_shell_preserves_raw_blocks_and_strict_exit_detection() {
         json!(format!("{header}body")),
         json!(bare),
         json!([{"type":"input_text","text":"Chunk ID: x\nOutput:"},{"type":"input_text","text":"fragment"}]),
+        json!("Chunk ID: c\nOutput:\nkeep\nFinal output:\nmore"),
+        json!("Chunk ID: c\n1\n2\n3\n4\n5\n6\n7\nOutput:\nbody"),
+        json!("Chunk ID: c\r\nFinal output:\r\nkeep\r\nOutput:\r\nmore"),
+        json!("Chunk ID: c\n\nOutput:\nbody"),
     ] {
         let row = json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"c","output":output}});
         writeln!(file, "{row}").unwrap();
@@ -133,4 +137,15 @@ fn codex_shell_preserves_raw_blocks_and_strict_exit_detection() {
     assert_eq!(rows[1].codex_shell_output().as_deref(), Some(bare));
     assert_eq!(rows[1].event.exit_code, None);
     assert_eq!(rows[2].codex_shell_output().as_deref(), Some("fragment"));
+    assert_eq!(
+        rows[3].codex_shell_output().as_deref(),
+        Some("keep\nFinal output:\nmore")
+    );
+    assert_eq!(
+        rows[5].codex_shell_output().as_deref(),
+        Some("keep\r\nOutput:\r\nmore")
+    );
+    for row in [&rows[4], &rows[6]] {
+        assert!(row.codex_shell_output().unwrap().starts_with("Chunk ID:"));
+    }
 }

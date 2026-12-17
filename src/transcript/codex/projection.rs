@@ -319,15 +319,24 @@ impl ContentRecord {
             text.to_mut().push_str(fragment);
         }
         if text.starts_with("Chunk ID:") {
-            for marker in ["\nFinal output:\n", "\nOutput:\n"] {
-                if let Some(index) = text.find(marker) {
-                    let offset = index + marker.len();
+            // Match shell_exit's eight-line header. The first delimiter
+            // ends the header even when the body contains another one.
+            let mut offset = 0;
+            for line in text.split_inclusive('\n').take(8) {
+                offset += line.len();
+                if matches!(
+                    line.trim_end_matches(['\r', '\n']),
+                    "Output:" | "Final output:"
+                ) {
                     match &mut text {
                         Cow::Borrowed(s) => *s = &s[offset..],
                         Cow::Owned(s) => {
                             s.drain(..offset);
                         }
                     }
+                    break;
+                }
+                if line.trim().is_empty() {
                     break;
                 }
             }
