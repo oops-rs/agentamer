@@ -44,6 +44,12 @@ with tempfile.TemporaryDirectory() as build:
     (project / "Cargo.lock").write_text(lock.replace(header(entry["version"]), header(version), 1))
     shutil.copy(here.parents[1] / "tests/agy_schema.sql", Path(build) / "tests")
     manifest = (here / "Cargo.toml").read_text().replace("../..", args.repo.resolve().as_posix())
+    if version == "0.2.0":
+        # Cargo also checks features on inactive edges. This historical
+        # control has no content API, even for an unused feature.
+        if args.mode in ("content", "enabled"):
+            parser.error("0.2.0 supports only the metadata and reference controls")
+        manifest = manifest.replace('projection = ["agentamer/transcript-content"]', 'projection = []')
     (project / "Cargo.toml").write_text(manifest)
     target = here / "target"
     command = ["cargo", "build", "--locked", "--release", "--target-dir", target]
