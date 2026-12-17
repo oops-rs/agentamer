@@ -169,8 +169,10 @@ impl Transcript {
 }
 impl ContentReader<'_> {
     /// Also return an empty `Kind::Reasoning` record where Codex or Claude
-    /// stored reasoning, at the position and index the item occupies.
-    /// The record carries no text, summary, signature or size. Off by default.
+    /// stored reasoning. The record carries no text, summary, signature or
+    /// size. Off by default. In a Claude line it takes a content index, so
+    /// later records of that line move up by one. Codex and Claude cursors
+    /// bind to this setting: a cursor from the other setting returns Reset.
     pub fn reasoning_placeholders(mut self) -> Self {
         self.1 = true;
         self
@@ -191,7 +193,7 @@ impl ContentReader<'_> {
         if self.0.check()? != binding {
             return Err(Error::Reset);
         }
-        cursor.binding = Some(binding);
+        cursor.binding = Some(self.seal(binding));
         cursor.version = 1;
         Ok(cursor)
     }
@@ -211,17 +213,18 @@ impl ContentReader<'_> {
         if self.0.check()? != binding {
             return Err(Error::Reset);
         }
-        follow.bind(binding)?;
+        follow.seal(binding);
         Ok(follow)
     }
 
     /// Read agy steps that changed or arrived since `follow`, up to step
-    /// index `through` when given. Pending steps and the last W steps are
-    /// reread and returned again whenever their row changes. Every other
-    /// consumed step is checked on each call without reading its blobs:
-    /// a changed type, status or payload length, a deleted step or a step
-    /// inserted at or below the edge returns Reset. Metadata-only writes to
-    /// those steps are ignored, and so is an equal-length payload edit.
+    /// index `through` when given. The last W steps and the newest pending
+    /// steps, within 256 steps and `limits.bytes`, are reread and returned
+    /// again whenever their row changes. Every other consumed step is
+    /// checked on each call without reading its blobs: a changed type,
+    /// status, format or payload length, a deleted step or a step inserted
+    /// at or below the edge returns Reset. Metadata-only writes to those
+    /// steps are ignored, and so is an equal-length payload edit.
     #[cfg(feature = "transcript-agy")]
     pub fn poll_agy(
         &self,
@@ -233,13 +236,12 @@ impl ContentReader<'_> {
             return Err(Error::InvalidSource);
         }
         let binding = self.binding(&ContentCursor::default(), limits)?;
-        let mut state = follow.clone();
-        state.bind(binding)?;
-        let mut changes = agy::follow(self.0, &state, through, limits)?;
+        follow.check(binding)?;
+        let mut changes = agy::follow(self.0, follow, through, limits)?;
         if self.0.check()? != binding {
             return Err(Error::Reset);
         }
-        changes.next.bind(binding)?;
+        changes.next.seal(binding);
         Ok(changes)
     }
 
@@ -270,12 +272,24 @@ impl ContentReader<'_> {
         Ok(bytes)
     }
 
+    // Placeholders change Codex and Claude indexes. Bind the projection to
+    // them only when on, so cursors from 0.3.0 and 0.3.1 keep working.
+    fn seal(&self, binding: [u8; 32]) -> [u8; 32] {
+        if !self.1 || self.0.runtime == Runtime::Agy {
+            return binding;
+        }
+        let mut h = Sha256::new();
+        h.update(b"agentamer reasoning placeholders\0");
+        h.update(binding);
+        h.finalize().into()
+    }
+
     fn binding(&self, cursor: &ContentCursor, limits: Limits) -> Result<[u8; 32], Error> {
         validate(limits)?;
         let binding = self.0.check()?;
         match (cursor.version, cursor.binding) {
             (0, None) => {}
-            (1, Some(b)) if b == binding => {}
+            (1, Some(b)) if b == self.seal(binding) => {}
             (1, Some(_)) => return Err(Error::Reset),
             _ => return Err(Error::InvalidCursor),
         }
@@ -302,7 +316,7 @@ impl ContentReader<'_> {
             return Err(Error::Reset);
         }
         for edge in std::iter::once(&mut page.next).chain(page.earlier.iter_mut()) {
-            edge.binding = Some(binding);
+            edge.binding = Some(self.seal(binding));
             edge.version = 1;
         }
         Ok(page)

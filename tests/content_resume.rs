@@ -193,3 +193,26 @@ fn codex_reasoning_placeholder_marks_the_line() {
     assert_eq!(hidden[0].event.bytes, None);
     assert!(!format!("{:?}", page.records).contains("SECRET"));
 }
+
+#[cfg(feature = "transcript-claude")]
+#[test]
+fn placeholder_setting_is_bound_into_cursors() {
+    let row = json!({"type":"assistant","sessionId":"sid","message":{"content":[
+        {"type":"thinking","thinking":"SECRET"},{"type":"text","text":"visible"}]}});
+    let (file, _) = write(&[row.clone(), row]);
+    let reader = Transcript::open(Source::claude(file.path())).unwrap();
+    let one = Limits {
+        records: 1,
+        ..Limits::default()
+    };
+    let plain = reader.content();
+    let marked = reader.content().reasoning_placeholders();
+    // Indexes within a line differ, so a projection cannot switch midway.
+    let first = plain.poll(&ContentCursor::default(), one).unwrap();
+    assert!(matches!(marked.poll(&first.next, one), Err(Error::Reset)));
+    let first = marked.poll(&ContentCursor::default(), one).unwrap();
+    assert!(matches!(plain.poll(&first.next, one), Err(Error::Reset)));
+    assert_eq!(marked.poll(&first.next, one).unwrap().records.len(), 2);
+    let edge = marked.at_line(0, one).unwrap();
+    assert!(matches!(plain.poll(&edge, one), Err(Error::Reset)));
+}

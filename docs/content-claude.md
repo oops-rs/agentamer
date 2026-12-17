@@ -29,7 +29,8 @@ Visible fragments follow native block order. The final visible record carries
 the stop reason when present. If the last fragment is diagnostic-only,
 the reader emits a separate record for native stop or error evidence. Thinking and redacted thinking are skipped,
 including inside result arrays. With `reasoning_placeholders()` a top-level
-thinking block instead yields an empty `Kind::Reasoning` record at its index. Attachment references are inert. Inline media
+thinking block instead yields an empty `Kind::Reasoning` record at its index,
+and later records from the line move up by one. Attachment references are inert. Inline media
 without a reference yields Unsupported. Arguments and structured patches are
 reserialized JSON. Treat all text, tool payloads and references as sensitive.
 

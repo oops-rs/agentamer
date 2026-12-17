@@ -114,17 +114,29 @@ snapshot, so that the follow never runs ahead of it.
 
 Each call checks two groups of steps at or below the follow's edge.
 
-* **Tracked steps** are every step whose status is not settled (3–7 or 12)
-  and the last W steps, with W from `agy_step_window` (default two). They
-  are reread by index, with the same row digest as a cursor window:
-  type, status, metadata and payload. A change returns the step again in
-  the revised prefix. A deleted tracked step returns Reset. A step that
-  stays pending stays tracked. At most 256 steps can be tracked.
-* **Every other step** contributes its shape: index, type, status and
-  payload length. Each call recomputes the sum from an index-ordered
-  scan of the steps table that reads lengths from the record headers
-  and never fetches a blob. A different type, status or payload length,
-  a deleted step or a step inserted at or below the edge returns Reset.
+* **Tracked steps** are the last W steps, with W from `agy_step_window`
+  (default two), and the newest pending steps (status 1, 2, 8, 9 or 11).
+  They are reread by index, with the same row digest as a cursor window:
+  type, status, format, metadata and payload. A change returns the step
+  again in the revised prefix. A deleted tracked step returns Reset.
+* **Every other step** contributes its shape: index, type, status,
+  format and payload length. Each call recomputes the sum from an
+  index-ordered scan of the steps table that reads lengths from the
+  record headers and never fetches a blob. A different shape, a deleted
+  step or a step inserted at or below the edge returns Reset.
+
+Settled statuses (3–7 and 12) and codes outside both lists are summed,
+not tracked, so a status that never settles or a code added by a later
+agy release costs nothing on an idle poll. Status is part of the shape,
+so a later change to such a step still returns Reset. Pending steps stay
+tracked while they fit two budgets: at most 256 tracked steps, and at
+most `limits.bytes` of metadata plus payload across the pending steps
+outside the last W, measured when the follow was made. Older pending
+steps beyond either budget are summed with their current shape, so
+their completion returns Reset instead of a revision. Rereads of the last
+W steps are not part of that budget, and a tracked step that grew since
+the last call is reread at its new size, up to `limits.record_bytes`.
+A poll keeps only each step's shape and digest once it has projected it.
 
 Metadata and the side columns (`error_details`, `task_details`,
 `permissions`, `render_info`, `has_subtrajectory`) are not part of the
@@ -147,8 +159,10 @@ The state keeps a count and two wrapping sums of 64-bit mixes of each
 shape. They detect accidents, not tampering. Keep the follow private.
 It binds to the same source options as `ContentCursor` (path, inode,
 step window, expected session and fingerprint key) and serializes to a
-size proportional to W plus pending steps. `bytes_read` counts the
-tracked and new rows' blobs. SQLite page reads for the shape scan are
+size proportional to W plus tracked pending steps. A forged or damaged
+follow, such as one with a negative edge or one stripped of its binding,
+returns InvalidCursor. `through` above the largest SQLite index reads to
+the end. `bytes_read` counts the tracked and new rows' blobs. SQLite page reads for the shape scan are
 outside it. See the [append measurements](agy-reconciliation.md#following-a-live-database).
 
 ## Projection evidence

@@ -1,11 +1,12 @@
 //! Follow one agy database forward. Pending steps and the last W steps are
 //! reread by index and returned again when their row changes. Every other
 //! consumed step adds only its shape to a running sum, which each poll
-//! recomputes in SQLite without reading blobs.
+//! recomputes from SQLite record headers without reading blobs.
 use super::pages::{pending, project};
 use super::*;
 
-// Pending steps are normally one or two in-flight rows.
+// Pending steps are normally one or two in-flight rows. Older ones beyond
+// this count or the byte budget are summed instead.
 const TRACKED: usize = 256;
 // Forces the first poll after joining to return the tracked steps.
 const STALE: [u8; 16] = [0; 16];
@@ -27,14 +28,24 @@ pub struct AgyFollow {
 impl AgyFollow {
     /// Highest step index consumed so far.
     pub fn step(&self) -> Option<u64> {
-        self.high.map(|idx| idx as u64)
+        self.high.and_then(|idx| u64::try_from(idx).ok())
     }
-    pub(in crate::transcript) fn bind(&mut self, binding: [u8; 32]) -> Result<(), Error> {
-        if self.binding.is_some_and(|b| b != binding) {
-            return Err(Error::Reset);
+    fn fresh(&self) -> bool {
+        self.high.is_none()
+            && self.identity.is_none()
+            && self.tracked.is_empty()
+            && self.settled == Sum::default()
+    }
+    // Only a default follow may lack a binding.
+    pub(in crate::transcript) fn check(&self, binding: [u8; 32]) -> Result<(), Error> {
+        match self.binding {
+            Some(b) if b != binding => Err(Error::Reset),
+            None if !self.fresh() => Err(Error::InvalidCursor),
+            _ => Ok(()),
         }
+    }
+    pub(in crate::transcript) fn seal(&mut self, binding: [u8; 32]) {
         self.binding = Some(binding);
-        Ok(())
     }
 }
 
@@ -58,14 +69,14 @@ pub struct AgyChanges {
 struct Sum(u64, [u64; 2]);
 
 impl Sum {
-    fn add(&mut self, idx: i64, kind: i64, status: i64, payload: Option<i64>) {
+    fn add(&mut self, row: &Seen) {
         fn mix(mut z: u64) -> u64 {
             z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
             z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
             z ^ (z >> 31)
         }
         let (mut a, mut b) = (0x9e37_79b9_7f4a_7c15_u64, 0x6a09_e667_f3bc_c909_u64);
-        for n in [idx, kind, status, payload.unwrap_or(-1)] {
+        for n in [row.idx, row.kind, row.status, row.format, row.payload] {
             a = mix(a ^ n as u64);
             b = mix(b.rotate_left(29).wrapping_add(n as u64));
         }
@@ -75,27 +86,72 @@ impl Sum {
     }
 }
 
-// The shape is index, type, status and payload length. Metadata and the
-// side columns are excluded: agy rewrites whole rows and fills timing,
-// usage and credit metadata around completion.
-fn shapes(
-    tx: &Connection,
-    high: i64,
-    mut each: impl FnMut(i64, i64, i64, Option<i64>),
-) -> Result<(), Error> {
+// What a poll keeps of a row once projected: never its blobs.
+struct Seen {
+    idx: i64,
+    kind: i64,
+    status: i64,
+    format: i64,
+    // Payload length, or -1 for NULL.
+    payload: i64,
+    // Metadata plus payload length, for the tracked byte budget.
+    size: u64,
+    mark: [u8; 16],
+}
+
+// The shape is index, type, status, format and payload length. Metadata
+// and the side columns are excluded: agy rewrites whole rows and fills
+// timing, usage and credit metadata around completion.
+fn shapes(tx: &Connection, high: i64, mut each: impl FnMut(Seen)) -> Result<(), Error> {
     let mut query = tx
-        .prepare("SELECT idx,step_type,status,length(step_payload) FROM steps WHERE idx<=?1 ORDER BY idx")
+        .prepare(
+            "SELECT idx,step_type,status,step_format,coalesce(length(step_payload),-1),
+             coalesce(length(metadata),0)+coalesce(length(step_payload),0)
+             FROM steps WHERE idx<=?1 ORDER BY idx",
+        )
         .map_err(sql)?;
     let mut rows = query.query([high]).map_err(sql)?;
     while let Some(row) = rows.next().map_err(sql)? {
-        each(
-            row.get(0).map_err(sql)?,
-            row.get(1).map_err(sql)?,
-            row.get(2).map_err(sql)?,
-            row.get(3).map_err(sql)?,
-        );
+        each(Seen {
+            idx: row.get(0).map_err(sql)?,
+            kind: row.get(1).map_err(sql)?,
+            status: row.get(2).map_err(sql)?,
+            format: row.get(3).map_err(sql)?,
+            payload: row.get(4).map_err(sql)?,
+            size: row.get::<_, i64>(5).map_err(sql)?.max(0) as u64,
+            mark: STALE,
+        });
     }
     Ok(())
+}
+
+// Keep the last W rows and the newest pending rows within the count and
+// byte budgets. Sum everything else, including unknown statuses: status
+// is part of the shape, so a later change still returns Reset.
+fn settle(rows: Vec<Seen>, width: usize, budget: u64, sum: &mut Sum) -> Vec<(i64, [u8; 16])> {
+    let recent = rows.len().saturating_sub(width);
+    let (mut count, mut bytes) = (rows.len() - recent, 0u64);
+    let mut keep = vec![false; rows.len()];
+    for (i, row) in rows.iter().enumerate().rev() {
+        keep[i] = i >= recent
+            || (pending(row.status) == Some(true)
+                && count < TRACKED
+                && bytes.saturating_add(row.size) <= budget
+                && {
+                    count += 1;
+                    bytes += row.size;
+                    true
+                });
+    }
+    let mut tracked = Vec::new();
+    for (row, keep) in rows.into_iter().zip(keep) {
+        if keep {
+            tracked.push((row.idx, row.mark));
+        } else {
+            sum.add(&row);
+        }
+    }
+    tracked
 }
 
 fn root(tx: &Connection, source: &Source) -> Result<Identity, Error> {
@@ -123,25 +179,25 @@ pub(in crate::transcript) fn join(
         return Ok(follow);
     };
     let high = i64::try_from(after).map_err(|_| Error::InvalidCursor)?;
+    // Sum settled rows as they stream past the last W. Hold pending ones.
+    let mut held = Vec::new();
     let mut recent = VecDeque::new();
-    let mut tracked = Vec::new();
-    shapes(&tx, high, |idx, kind, status, payload| {
-        recent.push_back((idx, kind, status, payload));
+    let mut settled = Sum::default();
+    shapes(&tx, high, |row| {
+        recent.push_back(row);
         if recent.len() > source.step_window
-            && let Some((idx, kind, status, payload)) = recent.pop_front()
+            && let Some(old) = recent.pop_front()
         {
-            if pending(status) == Some(false) {
-                follow.settled.add(idx, kind, status, payload);
+            if pending(old.status) == Some(true) {
+                held.push(old);
             } else {
-                tracked.push((idx, STALE));
+                settled.add(&old);
             }
         }
     })?;
-    tracked.extend(recent.into_iter().map(|row| (row.0, STALE)));
-    if tracked.len() > TRACKED {
-        return Err(Error::Unsupported);
-    }
-    follow.tracked = tracked;
+    held.extend(recent);
+    follow.tracked = settle(held, source.step_window, limits.bytes as u64, &mut settled);
+    follow.settled = settled;
     follow.high = Some(high);
     Ok(follow)
 }
@@ -153,14 +209,15 @@ pub(in crate::transcript) fn follow(
     limits: Limits,
 ) -> Result<AgyChanges, Error> {
     if state.tracked.len() > TRACKED
-        || !state.tracked.windows(2).all(|w| w[0].0 < w[1].0)
-        || state.tracked.last().is_some_and(|t| Some(t.0) > state.high)
+        || state.high.is_some_and(|h| h < 0)
         || (state.high.is_none() && state.settled != Sum::default())
+        || !state.tracked.windows(2).all(|w| w[0].0 < w[1].0)
+        || state.tracked.first().is_some_and(|t| t.0 < 0)
+        || state.tracked.last().is_some_and(|t| Some(t.0) > state.high)
     {
         return Err(Error::InvalidCursor);
     }
-    let right = through.map_or(Ok(i64::MAX), i64::try_from);
-    let right = right.map_err(|_| Error::InvalidLimits)?;
+    let right = through.map_or(i64::MAX, |t| i64::try_from(t).unwrap_or(i64::MAX));
     let mut db = open(source, limits)?;
     let tx = db.transaction().map_err(sql)?;
     let id = root(&tx, source)?;
@@ -171,10 +228,10 @@ pub(in crate::transcript) fn follow(
     if let Some(high) = state.high {
         let mut sum = Sum::default();
         let mut tracked = state.tracked.iter().map(|t| t.0).peekable();
-        shapes(&tx, high, |idx, kind, status, payload| {
-            while tracked.next_if(|&t| t < idx).is_some() {}
-            if tracked.next_if_eq(&idx).is_none() {
-                sum.add(idx, kind, status, payload);
+        shapes(&tx, high, |row| {
+            while tracked.next_if(|&t| t < row.idx).is_some() {}
+            if tracked.next_if_eq(&row.idx).is_none() {
+                sum.add(&row);
             }
         })?;
         if sum != state.settled {
@@ -184,18 +241,29 @@ pub(in crate::transcript) fn follow(
     let mut batch = Batch::default();
     let mut out = AgyChanges::default();
     let record_bytes = limits.record_bytes as i64;
-    let mut rows = Vec::new();
+    let seen = |row: &Record| Seen {
+        idx: row.idx,
+        kind: row.kind,
+        status: row.status,
+        format: row.format,
+        payload: row.payload.unwrap_or(-1),
+        size: row.length.unwrap_or_default().max(0) as u64,
+        mark: row.mark().1,
+    };
+    // Keep only what the next state needs. Blobs are dropped per row.
+    let mut rows = Vec::with_capacity(state.tracked.len());
     {
         let mut point = tx.prepare(&format!("{STEPS} WHERE idx=?1")).map_err(sql)?;
         for &(idx, mark) in &state.tracked {
             let mut found = point.query([idx, record_bytes]).map_err(sql)?;
             let row = next(&mut found, limits, &mut batch)?.ok_or(Error::Reset)?;
-            if row.mark().1 != mark {
+            let row_seen = seen(&row);
+            if row_seen.mark != mark {
                 let (first, second) = project(&row, &id.0, source);
                 out.records.push(first);
                 out.records.extend(second);
             }
-            rows.push(row);
+            rows.push(row_seen);
         }
     }
     out.revised = out.records.len();
@@ -226,7 +294,7 @@ pub(in crate::transcript) fn follow(
             out.records.push(first);
             out.records.extend(second);
             high = Some(row.idx);
-            rows.push(row);
+            rows.push(seen(&row));
             if blocks >= super::super::content::PAGE_BLOCKS {
                 break;
             }
@@ -234,24 +302,8 @@ pub(in crate::transcript) fn follow(
     }
     // Rows ascend. Steps at or below the old edge that are not in `rows`
     // are already summed, and none of them is among the last W.
-    let mut next = AgyFollow {
-        binding: state.binding,
-        identity: Some(id),
-        high,
-        tracked: Vec::new(),
-        settled: state.settled,
-    };
-    let keep = rows.len().saturating_sub(source.step_window);
-    for (i, row) in rows.iter().enumerate() {
-        if i < keep && pending(row.status) == Some(false) {
-            next.settled.add(row.idx, row.kind, row.status, row.payload);
-        } else {
-            next.tracked.push(row.mark());
-        }
-    }
-    if next.tracked.len() > TRACKED {
-        return Err(Error::Unsupported);
-    }
+    let mut settled = state.settled;
+    let tracked = settle(rows, source.step_window, limits.bytes as u64, &mut settled);
     out.more = tx
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM steps WHERE idx>?1 AND idx<=?2)",
@@ -259,7 +311,13 @@ pub(in crate::transcript) fn follow(
             |r| r.get(0),
         )
         .map_err(sql)?;
-    out.next = next;
+    out.next = AgyFollow {
+        binding: None,
+        identity: Some(id),
+        high,
+        tracked,
+        settled,
+    };
     out.bytes_read = batch.bytes_read;
     Ok(out)
 }

@@ -227,3 +227,149 @@ fn follow_is_bound_to_its_source() {
         Err(Error::Reset)
     ));
 }
+
+// A pending or settled planner step with a large opaque payload field.
+fn large(db: &Connection, idx: i64, status: u8, n: usize) {
+    let blob = [vec![8, 15, 32, status, 0xfa, 0x01], vec![0; n]].concat();
+    db.execute(
+        "INSERT OR REPLACE INTO steps(idx,step_type,status,metadata,step_payload,step_format) VALUES(?,15,?,X'',?,0)",
+        params![idx, status, blob],
+    )
+    .unwrap();
+}
+
+fn drain(
+    view: &ContentReader<'_>,
+    mut follow: AgyFollow,
+    limits: Limits,
+) -> Result<AgyFollow, Error> {
+    loop {
+        let changes = view.poll_agy(&follow, None, limits)?;
+        follow = changes.next;
+        if !changes.more {
+            return Ok(follow);
+        }
+    }
+}
+
+#[test]
+fn unknown_statuses_are_summed_not_tracked() {
+    let (_dir, db, reader) = fixture(0);
+    for idx in 0..300 {
+        planner(&db, idx, 13, b"done", &[]);
+    }
+    let view = reader.content();
+    let follow = drain(&view, AgyFollow::default(), Limits::default()).unwrap();
+    // Only the last W rows are reread on an idle poll.
+    let idle = view.poll_agy(&follow, None, Limits::default()).unwrap();
+    assert_eq!(idle.bytes_read, 2 * 13);
+    assert!(view.agy_follow(Some(299), Limits::default()).is_ok());
+    // Status is part of the shape: a later change still resets.
+    db.execute_batch("UPDATE steps SET status=3 WHERE idx=5")
+        .unwrap();
+    assert!(matches!(
+        view.poll_agy(&idle.next, None, Limits::default()),
+        Err(Error::Reset)
+    ));
+}
+
+#[test]
+fn too_many_pending_steps_fold_the_oldest() {
+    let (_dir, db, reader) = fixture(0);
+    for idx in 0..300 {
+        planner(&db, idx, 2, b"part", &[]);
+    }
+    let view = reader.content();
+    let follow = drain(&view, AgyFollow::default(), Limits::default()).unwrap();
+    let joined = view.agy_follow(Some(299), Limits::default()).unwrap();
+    let joined = view.poll_agy(&joined, None, Limits::default()).unwrap();
+    assert_eq!(joined.revised, 256);
+    // The newest pending steps stay tracked and complete as revisions.
+    planner(&db, 290, 3, b"done", &[]);
+    for state in [&follow, &joined.next] {
+        let page = view.poll_agy(state, None, Limits::default()).unwrap();
+        assert_eq!(texts(&page.records), [(290, "done".into())]);
+    }
+    // A folded one becomes a Reset, never a dead end.
+    planner(&db, 1, 3, b"done", &[]);
+    for state in [&follow, &joined.next] {
+        assert!(matches!(
+            view.poll_agy(state, None, Limits::default()),
+            Err(Error::Reset)
+        ));
+    }
+}
+
+#[test]
+fn tracked_rereads_respect_the_byte_budget() {
+    let (_dir, db, reader) = fixture(0);
+    for idx in 0..40 {
+        large(&db, idx, 2, 200_000);
+    }
+    let limits = Limits {
+        bytes: 100_000,
+        ..Limits::default()
+    };
+    let view = reader.content();
+    let follow = drain(&view, AgyFollow::default(), limits).unwrap();
+    let idle = view.poll_agy(&follow, None, limits).unwrap();
+    // The last W steps are always reread, other pending ones within budget.
+    assert!(
+        idle.bytes_read <= 100_000 + 2 * 200_006,
+        "{}",
+        idle.bytes_read
+    );
+    large(&db, 39, 3, 200_000);
+    let page = view.poll_agy(&idle.next, None, limits).unwrap();
+    assert_eq!(page.revised, 1);
+    assert_eq!(page.records[0].event.position, 78);
+}
+
+#[test]
+fn format_changes_reset() {
+    let (_dir, db, reader) = fixture(10);
+    let view = reader.content();
+    let follow = all(&view);
+    db.execute_batch("UPDATE steps SET step_format=1 WHERE idx=1")
+        .unwrap();
+    assert!(matches!(
+        view.poll_agy(&follow, None, Limits::default()),
+        Err(Error::Reset)
+    ));
+}
+
+#[test]
+fn through_clamps_to_the_largest_index() {
+    let (_dir, _db, reader) = fixture(3);
+    let page = reader
+        .content()
+        .poll_agy(&AgyFollow::default(), Some(u64::MAX), Limits::default())
+        .unwrap();
+    assert_eq!(page.next.step(), Some(2));
+}
+
+#[test]
+fn forged_follow_state_is_rejected() {
+    let (_dir, _db, reader) = fixture(3);
+    let view = reader.content();
+    let page = view
+        .poll_agy(&AgyFollow::default(), None, Limits::default())
+        .unwrap();
+    let mut state = serde_json::to_value(&page.next).unwrap();
+    state["high"] = serde_json::json!(-7);
+    state["tracked"] = serde_json::json!([]);
+    state["settled"] = serde_json::to_value(AgyFollow::default()).unwrap()["settled"].clone();
+    let negative: AgyFollow = serde_json::from_value(state.clone()).unwrap();
+    assert_eq!(negative.step(), None);
+    assert!(matches!(
+        view.poll_agy(&negative, None, Limits::default()),
+        Err(Error::InvalidCursor)
+    ));
+    let mut unbound = serde_json::to_value(&page.next).unwrap();
+    unbound["binding"] = serde_json::Value::Null;
+    let unbound: AgyFollow = serde_json::from_value(unbound).unwrap();
+    assert!(matches!(
+        view.poll_agy(&unbound, None, Limits::default()),
+        Err(Error::InvalidCursor)
+    ));
+}

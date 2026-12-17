@@ -5,14 +5,18 @@
 - Added `ContentReader::poll_agy` with a separate `AgyFollow` continuation.
   It rereads pending and recent agy steps and returns them again when they
   change, and checks the shape of every other consumed step without reading
-  blobs. A rewritten type, status or payload length, a deleted step or a
-  backfill returns Reset. Metadata-only writes do not. `agy_follow` joins
+  blobs. A rewritten type, status, format or payload length, a deleted step
+  or a backfill returns Reset. Metadata-only writes do not. Pending steps
+  are tracked within a count and `limits.bytes` budget. Older ones and
+  unknown statuses are summed, so their later change returns Reset. `agy_follow` joins
   after a rendered step. See [following a live database](docs/content-agy.md#following-a-live-database).
 - Added `ContentReader::at_line` to resume JSONL content at a line boundary
   checkpointed by the application.
 - Added opt-in `ContentReader::reasoning_placeholders` and `Kind::Reasoning`.
-  An empty record keeps the position and index of Codex reasoning and Claude
-  thinking without exposing text, signatures or sizes.
+  An empty record marks Codex reasoning and Claude thinking without exposing
+  text, signatures or sizes. In Claude it takes a content index, so later
+  records in that line move up by one. Cursors made with it bind to the
+  setting. Off by default, with unchanged cursors.
 - Default content output and the 0.3 cursor layouts are unchanged.
 
 ## 0.3.1
