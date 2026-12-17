@@ -16,6 +16,9 @@ const STALE: [u8; 16] = [0; 16];
 /// Start with `Default` to read from the first step, or join after a step
 /// with [`ContentReader::agy_follow`](crate::transcript::ContentReader::agy_follow).
 /// Opaque, like `ContentCursor`. Keep it private and bound to its source.
+/// A live continuation can retain a read-only connection and page cache,
+/// never an open transaction. Serialization omits this acceleration state.
+/// After restart or WAL rollover, validation can scan all prior step shapes.
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct AgyFollow {
     binding: Option<[u8; 32]>,

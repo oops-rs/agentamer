@@ -144,6 +144,12 @@ pub struct ContentCursor {
     json: Option<JsonState>,
 }
 impl ContentCursor {
+    /// SQLite cursors have no JSONL boundary.
+    #[cfg(not(any(feature = "transcript-claude", feature = "transcript-codex")))]
+    pub fn line_boundary(&self) -> Option<u64> {
+        None
+    }
+
     pub fn session_id(&self) -> Option<&str> {
         self.session.as_deref()
     }

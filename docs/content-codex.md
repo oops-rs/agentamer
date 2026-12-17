@@ -11,7 +11,8 @@ sidechain context are available. Use the stateful metadata reader for accounting
 
 * Message fragments preserve array order. Image URLs, local paths and file
   references are opaque. Inline data URLs and unrecognized fragments become
-  `Unsupported`. Reasoning records supply no text, including their summaries.
+  `Unsupported`. Reasoning records supply no text by default. See
+  [provider summaries](provider-projection.md) for the explicit opt-in.
 * Arguments keep string inputs verbatim. Objects and command vectors use JSON,
   so array boundaries survive without assuming shell quoting. Command extraction
   from encoded JSON is best effort. Output retains runtime headers.

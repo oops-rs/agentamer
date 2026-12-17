@@ -46,11 +46,20 @@ their session per line and the cursor has none, so open a Claude source
 with `expect_session` before resuming. Lines from another session then
 return SessionMismatch instead of joining the view. For agy use
 [`poll_agy`](content-agy.md#following-a-live-database).
+For JSONL, `view.at_end(limit)` seeks to the byte after the last newline,
+or zero if there is none. It scans the unfinished suffix backwards in bounded
+chunks, so a long suffix can take more than one byte budget. Cold Codex seeks
+also inspect a bounded first line for scope. `cursor.line_boundary()` returns
+a byte offset only for a complete edge. Store the opaque cursor for validation.
+An offset imported with `at_line` binds to today's bytes, with no proof that
+the previous file matched.
+
 For live reads use the last committed forward cursor. Process one bounded
 page, persist the cursor atomically with application changes, then poll
 again while more is true. When caught up, wait for the host's next refresh.
 Each page is owned. Drop it before requesting more to bound retained memory.
-No connection, thread, file handle or database snapshot spans calls.
+Ordinary page cursors hold no open resources. A [live agy follow](agy-follow-live.md)
+can retain a read-only connection and cached pages between calls.
 Cancel between calls and run blocking work off any asynchronous executor.
 
 The [standalone consumer](../examples/content_pages.rs) creates synthetic
@@ -60,6 +69,25 @@ error followed by a clean stop, and reads a sparse SQLite step. Run it with
 ```sh
 cargo run --locked --no-default-features --features transcript-content,transcript-codex,transcript-claude,transcript-agy --example content_pages
 ```
+
+## Joint forward scans
+
+Use `view.poll_both(&BothCursor::default(), limit)` when the same consumer
+needs both projections. Keep the returned `next` with both sets of derived
+state. Poll again while `more` is true, even if one projection was empty.
+JSONL shares the line scan, envelope and JSON tree. SQLite merges steps and
+generations in one read transaction and shares each buffered step. The two
+decoders can still classify that step differently. This API does not track
+revisions like `poll_agy`.
+
+Use `page.metadata.events` for accounting. Cumulative values are recorded
+provider counters without rebasing. Use `page.content.records` for display.
+Positions identify physical evidence. Within-unit indexes, item counts and
+page boundaries can differ. Each inner continuation also works with its
+standalone reader. To resume a joint poll use only the paired continuation,
+never splice independently advanced cursors. On reset rebuild both views.
+The outer `bytes_read` counts logical input once. See the
+[measurements](plan-c-bench/README.md) for syscall bytes and fallback costs.
 
 ## Ordering, coverage and identity
 
@@ -85,7 +113,10 @@ cargo run --locked --no-default-features --features transcript-content,transcrip
 * Use `expect_session` to bind a known ID and check `next.session_id()`.
   A Codex reverse seek inspects a bounded first line for thread identity
   and subagent scope. Without a usable header this information can be
-  unknown. Claude carries IDs per record. An isolated reverse page with
+  unknown. Without a header, an explicit Codex `expect_session` supplies
+  the scope, including on a page of entirely filtered rows. Records with
+  a different thread ID are skipped. An incompatible session header still
+  fails validation. Claude carries IDs per record. An isolated reverse page with
   no root evidence may fail the expected-session check. Reopen from the
   beginning for stronger history coverage. Sidechain IDs can differ.
   Pinning identity never replaces access control over the whole file.
@@ -117,7 +148,10 @@ vectors. Measure actual costs with the [release controls](content-bench/README.m
 
 An unterminated line waits for a newline, including split UTF-8. Idle
 polls can reread an incomplete fragment. Invalid terminated records advance
-with category-only diagnostics. Oversized lines drain in bounded windows.
+with positioned diagnostics. Oversized lines drain in bounded windows.
+A tool diagnostic may include a call ID and name from the first 4 KiB.
+Treat them as hints from incomplete input. Recovery can reread this prefix
+outside the logical byte count. No prefix is stored in the cursor.
 A reverse page may be empty while earlier is present. Follow earlier until
 None for history, including across long unfinished tails. Poll next to
 continue forward. During a long tail the forward cursor may first need
@@ -148,7 +182,13 @@ up by one: a line that reads `[(Message, 0)]` reads `[(Reasoning, 0),
 (Message, 1)]` with placeholders. Keep the setting fixed for a projection
 and rebuild it to change. Codex and Claude cursors made with placeholders
 are bound to them, and using one with the other setting returns Reset. agy keeps its fixed two indexes per step
-and has no placeholder. No network, telemetry, transcript
+and has no placeholder. For explicitly authorized provider summaries see
+[summary mode and its exclusions](provider-projection.md). For user-role
+text, `unwrap_user_request` handles the agy delivery wrapper and
+`plain_user_text` classifies a joined message after application-specific
+envelopes have been handled. These hints never establish authorship.
+
+No network, telemetry, transcript
 writes, automatic indexing or durable storage is provided. SQLite can
 create or coordinate WAL sidecars even on read-only connections. Use a
 trusted directory and a consistent isolated copy if even sidecar creation

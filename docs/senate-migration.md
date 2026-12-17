@@ -1,5 +1,61 @@
 # Senate adoption and differential checks
 
+## Plan C validation against Senate 8e226571
+
+Use [joint polling](content.md#joint-forward-scans) to rebuild search
+documents and usage together. Keep the reducer, authorization and durable
+checkpoint in Senate. Use placeholders for search, including empty ones
+for redacted blocks. Rebuild on parser revision changes. Keep live Watch
+state in memory between refreshes for [agy acceleration](agy-follow-live.md).
+See [reader measurements](plan-c-bench/README.md) for the cost of losing
+the live cache and the first append after a checkpoint.
+
+In a temporary Senate checkout the workspace Cargo patch pointed at this
+local crate. All 61 enabled Timeline tests passed. For the synthetic
+60-turn `timeline::comparison::measure_paths` run, native and combined
+full digests matched for all nine combinations. The Agentamer-only path
+matched their search digests and their page and Watch digests excluding
+reasoning. The following are the harness's truncated digests.
+
+| Runtime | Search | Page excluding reasoning | Watch excluding reasoning |
+| --- | --- | --- | --- |
+| Codex | 885f84f432d3fec9 | 5bb2cf86b9a5cf35 | 479eefffcc2a1cec |
+| Claude | 62f34085869dd758 | ee7d6172e84a59da | 6a68183bc635544a |
+| agy | d4e8af05c1f834e7 | 8de251544a8ff959 | 97923b43d072eefc |
+
+The host comparison uses standalone readers with placeholders. It does
+not measure joint search integration. The lifecycle snapshots separately
+exercise the following intentional differences.
+
+* The registered Codex ID in the headerless fixture matches none of its
+  three rows. The scoped reader returns an empty page with that session.
+  The old native reader displayed all three. The sparse child fixture
+  preserves the parent's scope across resume.
+* The host leaves reasoning slots empty. Claude redacted blocks reserve
+  a position, shifting later document IDs relative to the native fixture.
+  Its model-less thinking block cannot qualify for [summary mode](provider-projection.md).
+  agy reserves a slot without exposing planner thinking.
+* JSONL resets on the tested same-size edits. The middle rewrite combined
+  with growth can evade both readers. Different preceding resets explain
+  different stale views. For mutable sources use a stable fresh scan.
+* Tracked agy revisions replace the step. Deletion invalidates the follow.
+  Settled equal-length and metadata-only edits remain outside coverage.
+
+To reproduce the separate joint check, export the five synthetic scenarios
+from Senate with `SENATE_PARITY_DIR` set to a new absolute directory. Run
+`cargo test -p senate-machine --lib timeline::comparison::parity::export -- --ignored --exact`.
+With that environment variable still set, run in Agentamer
+
+```sh
+cargo test --locked --no-default-features --features transcript-codex,transcript-claude,transcript-agy,transcript-reasoning-summaries --test plan_c_parity -- --ignored
+```
+
+This compares each of 37 snapshots with independent reads while restarting
+the joint reader after every physical unit. The historical notes below
+refer to earlier contracts.
+
+## Historical reference
+
 This is a migration plan. No production adapter or IPC change is part of this release.
 The reference is Senate `3f4867694738c580a0ffab9561d5f4d644155e98`, under
 `crates/senate-machine/src`. Its workspace already uses Agentamer 0.1.1 with

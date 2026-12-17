@@ -294,11 +294,16 @@ fn header(
         },
         |pos, size, line, oversized| {
             let line = jsonl::Line::physical(line, oversized, source);
-            identity.project(source, pos, &line, size, &mut Vec::new())?;
+            // Seeking must never request a content projection.
+            let mut cursor = Cursor::default();
+            jsonl::prepare(source, &mut cursor)?;
+            let mut events = Vec::new();
+            jsonl::project(source, &mut cursor, &mut events, pos, size, &line)?;
+            identity.session = cursor.session;
+            identity.child = events.iter().any(|e| e.sidechain);
             Ok(false)
         },
     )?;
-    identity.blocks = 0;
     Ok(first.bytes_read)
 }
 

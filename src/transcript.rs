@@ -359,7 +359,7 @@ impl Cursor {
 }
 
 impl Transcript {
-    /// Validate a regular file. No file or transaction stays open between polls.
+    /// Validate a regular file. The transcript itself holds no file or transaction.
     pub fn open(mut source: Source) -> Result<Self, Error> {
         #[cfg(feature = "transcript-agy")]
         if !(2..=64).contains(&source.step_window) {

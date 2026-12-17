@@ -120,9 +120,9 @@ Each call checks two groups of steps at or below the follow's edge.
   type, status, format, metadata and payload. A change returns the step
   again in the revised prefix. A deleted tracked step returns Reset.
 * **Every other step** contributes its shape: index, type, status,
-  format and payload length. Each call recomputes the sum from an
-  index-ordered scan of the steps table that reads lengths from the
-  record headers and never fetches a blob. A different shape, a deleted
+  format and payload length. A [live continuation](agy-follow-live.md)
+  can verify changes from SQLite data versions and changed WAL pages.
+  Missing or uncertain coverage falls back to a full shape scan. A different shape, a deleted
   step or a step inserted at or below the edge returns Reset.
 
 Settled statuses (3–7 and 12) and codes outside both lists are summed,
@@ -136,7 +136,8 @@ steps beyond either budget are summed with their current shape, so
 their completion returns Reset instead of a revision. Rereads of the last
 W steps are not part of that budget, and a tracked step that grew since
 the last call is reread at its new size, up to `limits.record_bytes`.
-A poll keeps only each step's shape and digest once it has projected it.
+A live follow can hold a read-only connection and page cache. Drop it to
+release those resources. No transaction spans calls.
 
 Metadata and the side columns (`error_details`, `task_details`,
 `permissions`, `render_info`, `has_subtrajectory`) are not part of the
