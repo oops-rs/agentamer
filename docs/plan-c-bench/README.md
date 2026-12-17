@@ -1,5 +1,17 @@
 # Plan C transcript measurements
 
+## Findings
+
+On integrated candidate `e797c6c`, joint reads matched all ordered events and content records from paired reads across the nine runtime/size combinations. At 10,000 messages, joint scans roughly halved syscall bytes. Warm median time fell from 55.77 to 38.22 ms for agy, 32.36 to 21.67 ms for Claude and 42.92 to 24.27 ms for Codex. Joint peak RSS increased by 0.36–0.62 MB at this size.
+
+The cost of agy follow depends on the WAL state. At 10,000 steps with history still in the WAL, idle fell from 41.08 MB to 41 KB and append fell from 41.09 MB to 82 KB. The same append at 2,000 steps read 82 KB. Catch-up improved from 862.30 MB to 82.13 MB at 10,000 steps. With the initial database checkpointed, catch-up read 41.09 MB and idle read 100 bytes.
+
+**Fallback costs remain proportional to history.** After a checkpoint, appending to 10,000 steps read 82.15 MB, twice the baseline. Rolling over the WAL between catch-up and append produced the same cost. Restoring the serialized cursor for idle read 41.09 MB. WAL-resident deletion triggered a reset after 41.11 MB of reads.
+
+**Same-length edits remain undetected.** Both builds returned zero records without a reset for every middle-of-history same-length text replacement. Both detected every tested length-changing replacement and deletion. The candidate detected a length change with 61,756 bytes of reads at both 2,000 and 10,000 steps in the WAL-resident case. These observations do not establish detection of every revision.
+
+## Reproduction
+
 The standalone Rust consumer uses the local crate with only the three transcript runtimes and content enabled. Run from the repository root on macOS with Cargo, Python 3, and clang. The harness writes generated input into a temporary directory and builds in its own ignored target directory.
 
 ```sh
@@ -79,3 +91,70 @@ Source tree `d4fcbda200b2e74b2572f919c94309720bb782c3` on macOS-27.2-arm64-arm-6
 | 10000 | agy | wal-rollover | 11733 | 41087076 | 10032 | 1191 | 2375612 | 2576768 | 8.312 | 9.33 | 8.309 | 8.640 |
 | 10000 | claude | pair | 81417780 | 82120928 | 2894 | 445910 | 180750140 | 1420000 | 31.894 | 4.62 | 31.904 | 32.439 |
 | 10000 | codex | pair | 81280282 | 82128832 | 2896 | 410897 | 206805925 | 1409312 | 42.204 | 4.62 | 42.207 | 43.275 |
+
+### candidate.json
+
+Source tree `7d0614e80be3f3c9df11a9283fe7fe2b1fbf6375` on macOS-27.2-arm64-arm-64bit-Mach-O with rustc 1.100.1 (20ddd0171 2026-11-25).
+
+| Steps | Source | Operation | Logical B | Read B | Calls | Allocs | Requested B | Peak Δ B | CPU ms | RSS MB | p50 ms | p95 ms |
+|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 240 | agy | pair | 1877280 | 2040008 | 500 | 4237 | 6279272 | 2654848 | 1.915 | 7.09 | 1.914 | 2.187 |
+| 240 | agy | joint | 938640 | 1020004 | 250 | 3080 | 4052748 | 2811328 | 1.329 | 7.42 | 1.327 | 1.381 |
+| 240 | agy | catchup | 938640 | 1020104 | 251 | 2527 | 3821289 | 2730752 | 1.300 | 7.08 | 1.299 | 1.333 |
+| 240 | agy | idle | 7822 | 100 | 1 | 447 | 211686 | 104608 | 0.208 | 7.29 | 0.207 | 0.227 |
+| 240 | agy | restart | 7822 | 1020104 | 251 | 1081 | 1426641 | 1451392 | 0.571 | 7.31 | 0.568 | 0.706 |
+| 240 | agy | append | 11733 | 1024228 | 255 | 1722 | 1503620 | 152784 | 0.660 | 7.49 | 0.658 | 0.750 |
+| 240 | agy | revision (reset) | — | 1020132 | 254 | 773 | 1294218 | 85440 | 0.477 | 7.34 | 0.474 | 0.526 |
+| 240 | agy | equal | 7822 | 1020132 | 254 | 1706 | 1471868 | 140096 | 0.656 | 7.45 | 0.654 | 0.700 |
+| 240 | agy | delete (reset) | — | 1016036 | 253 | 772 | 1289850 | 80320 | 0.491 | 7.32 | 0.490 | 0.503 |
+| 240 | agy | wal-catchup | 938640 | 1020232 | 255 | 3524 | 3950436 | 2778192 | 1.482 | 7.32 | 1.480 | 1.566 |
+| 240 | agy | wal-idle | 7822 | 100 | 1 | 510 | 223404 | 104432 | 0.209 | 7.45 | 0.207 | 0.214 |
+| 240 | agy | wal-append | 11733 | 74140 | 30 | 684 | 337384 | 65648 | 0.339 | 7.53 | 0.337 | 0.393 |
+| 240 | agy | wal-revision (reset) | — | 53564 | 21 | 567 | 237606 | 65648 | 0.342 | 7.52 | 0.340 | 0.386 |
+| 240 | agy | wal-equal | 7822 | 61756 | 23 | 670 | 307444 | 65648 | 0.353 | 7.52 | 0.351 | 0.400 |
+| 240 | agy | wal-delete (reset) | — | 1044876 | 267 | 815 | 1326629 | 65648 | 0.520 | 7.55 | 0.519 | 0.547 |
+| 240 | agy | wal-rollover | 11733 | 1024228 | 255 | 1703 | 1507534 | 129792 | 0.694 | 7.62 | 0.691 | 0.751 |
+| 240 | claude | pair | 1953380 | 1955428 | 64 | 10587 | 4399490 | 1346736 | 0.879 | 4.44 | 0.877 | 0.941 |
+| 240 | claude | joint | 976690 | 977714 | 32 | 7115 | 3091199 | 1533616 | 0.663 | 4.87 | 0.662 | 0.715 |
+| 240 | codex | pair | 1951002 | 1953050 | 64 | 10367 | 5023955 | 1336864 | 1.125 | 4.41 | 1.123 | 1.163 |
+| 240 | codex | joint | 975501 | 976525 | 32 | 6519 | 3692982 | 1519984 | 0.735 | 4.85 | 0.733 | 0.771 |
+| 2000 | agy | pair | 15780885 | 17352256 | 4252 | 35754 | 53233957 | 2841568 | 11.242 | 7.74 | 11.248 | 13.566 |
+| 2000 | agy | joint | 7904131 | 8676128 | 2126 | 25956 | 34286469 | 3145408 | 7.616 | 8.21 | 7.613 | 7.755 |
+| 2000 | agy | catchup | 7876754 | 8250244 | 2023 | 16586 | 24542699 | 4119744 | 6.759 | 9.13 | 6.758 | 6.835 |
+| 2000 | agy | idle | 7822 | 100 | 1 | 447 | 211686 | 104608 | 0.187 | 9.20 | 0.185 | 0.283 |
+| 2000 | agy | restart | 7822 | 8249544 | 2016 | 1319 | 2689417 | 2846848 | 1.857 | 9.24 | 1.855 | 1.946 |
+| 2000 | agy | append | 11733 | 16470244 | 4026 | 7295 | 3476020 | 473584 | 3.741 | 9.58 | 3.739 | 3.952 |
+| 2000 | agy | revision (reset) | — | 8249572 | 2019 | 1010 | 2552898 | 167360 | 1.821 | 9.28 | 1.818 | 1.888 |
+| 2000 | agy | equal | 7822 | 16462052 | 4024 | 7280 | 3448620 | 466016 | 3.720 | 9.54 | 3.718 | 3.848 |
+| 2000 | agy | delete (reset) | — | 8245476 | 2018 | 1010 | 2552898 | 167360 | 1.855 | 9.27 | 1.853 | 1.948 |
+| 2000 | agy | wal-catchup | 7876754 | 16454660 | 4030 | 22920 | 25390128 | 4277408 | 9.499 | 9.63 | 9.501 | 9.672 |
+| 2000 | agy | wal-idle | 7822 | 36964 | 10 | 510 | 223404 | 104432 | 0.238 | 9.74 | 0.235 | 0.409 |
+| 2000 | agy | wal-append | 11733 | 82332 | 32 | 686 | 346120 | 65648 | 0.434 | 9.77 | 0.431 | 0.506 |
+| 2000 | agy | wal-revision (reset) | — | 61756 | 23 | 569 | 246342 | 65648 | 0.352 | 9.74 | 0.349 | 0.419 |
+| 2000 | agy | wal-equal | 7822 | 74044 | 26 | 673 | 320548 | 65648 | 0.368 | 9.77 | 0.365 | 0.551 |
+| 2000 | agy | wal-delete (reset) | — | 8274316 | 2032 | 1054 | 2589709 | 65648 | 1.966 | 9.81 | 1.964 | 2.111 |
+| 2000 | agy | wal-rollover | 11733 | 16470244 | 4026 | 7276 | 3479934 | 314368 | 4.072 | 9.94 | 4.069 | 5.489 |
+| 2000 | claude | pair | 16281780 | 16411488 | 574 | 89086 | 36300476 | 1420000 | 6.934 | 4.65 | 6.932 | 7.282 |
+| 2000 | claude | joint | 8140890 | 8209328 | 294 | 60116 | 25459376 | 1613584 | 4.628 | 5.08 | 4.626 | 4.879 |
+| 2000 | codex | pair | 16256282 | 16416704 | 574 | 86201 | 41580693 | 1409344 | 8.886 | 4.59 | 8.887 | 9.022 |
+| 2000 | codex | joint | 8128141 | 8211936 | 294 | 54193 | 30507767 | 1593712 | 5.644 | 5.03 | 5.646 | 6.023 |
+| 10000 | agy | pair | 78982645 | 86966080 | 21310 | 179268 | 264813093 | 2841568 | 55.766 | 7.92 | 55.770 | 64.983 |
+| 10000 | agy | joint | 39567587 | 43483040 | 10655 | 130061 | 169810997 | 3145408 | 38.182 | 8.54 | 38.218 | 40.691 |
+| 10000 | agy | catchup | 39415058 | 41091076 | 10072 | 79493 | 113696443 | 4824256 | 31.683 | 10.21 | 31.711 | 33.244 |
+| 10000 | agy | idle | 7822 | 100 | 1 | 447 | 211686 | 104608 | 0.117 | 10.31 | 0.115 | 0.202 |
+| 10000 | agy | restart | 7822 | 41087176 | 10033 | 1321 | 3500441 | 3453056 | 8.034 | 10.36 | 8.031 | 9.306 |
+| 10000 | agy | append | 11733 | 82145508 | 20060 | 31490 | 6978868 | 1497360 | 17.753 | 11.50 | 17.752 | 18.025 |
+| 10000 | agy | revision (reset) | — | 41087204 | 10036 | 1012 | 3363922 | 363968 | 8.033 | 10.37 | 8.029 | 8.365 |
+| 10000 | agy | equal | 7822 | 82137316 | 20058 | 31475 | 6951468 | 1489792 | 17.762 | 11.49 | 17.765 | 18.075 |
+| 10000 | agy | delete (reset) | — | 41083108 | 10035 | 1012 | 3363922 | 363968 | 8.131 | 10.36 | 8.129 | 8.366 |
+| 10000 | agy | wal-catchup | 39415058 | 82133124 | 20096 | 110023 | 117236728 | 4824288 | 41.850 | 11.53 | 41.868 | 42.127 |
+| 10000 | agy | wal-idle | 7822 | 41060 | 11 | 510 | 223404 | 104432 | 0.237 | 11.60 | 0.235 | 0.247 |
+| 10000 | agy | wal-append | 11733 | 82332 | 32 | 687 | 346144 | 65648 | 0.350 | 11.62 | 0.347 | 0.439 |
+| 10000 | agy | wal-revision (reset) | — | 61756 | 23 | 570 | 246366 | 65648 | 0.411 | 11.58 | 0.408 | 0.465 |
+| 10000 | agy | wal-equal | 7822 | 74044 | 26 | 674 | 320572 | 65648 | 0.414 | 11.64 | 0.411 | 0.508 |
+| 10000 | agy | wal-delete (reset) | — | 41111948 | 10049 | 1057 | 3400757 | 65648 | 8.833 | 11.67 | 8.829 | 9.309 |
+| 10000 | agy | wal-rollover | 11733 | 82145508 | 20060 | 31471 | 6982782 | 893632 | 19.387 | 12.41 | 19.391 | 19.862 |
+| 10000 | claude | pair | 81417780 | 82120928 | 2894 | 445910 | 180750140 | 1420000 | 32.346 | 4.69 | 32.359 | 33.119 |
+| 10000 | claude | joint | 40708890 | 41080432 | 1486 | 301068 | 126607216 | 1613584 | 21.663 | 5.16 | 21.668 | 22.305 |
+| 10000 | codex | pair | 81280282 | 82128832 | 2896 | 430899 | 207285973 | 1409344 | 42.910 | 4.70 | 42.918 | 57.558 |
+| 10000 | codex | joint | 40640141 | 41084384 | 1487 | 270891 | 151924759 | 1593712 | 24.264 | 5.06 | 24.269 | 25.083 |
