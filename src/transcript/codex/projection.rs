@@ -1,10 +1,11 @@
 use super::*;
 
 pub(super) fn project(
-    line: &[u8],
+    line: &jsonl::Line<'_>,
     mut base: Event,
     out: &mut Vec<ContentRecord>,
     reasoning: bool,
+    _summaries: bool,
 ) -> Result<(), Diagnostic> {
     // Physical replay must not suppress a repeated installation or infer prior turns.
     let mut state = State::default();
@@ -24,19 +25,19 @@ pub(super) fn project(
         }
         Decoded::Payload(k, p) => (k, p),
     };
-    crate::transcript::content::check_projection(&p)?;
+    crate::transcript::content::check_projection(p)?;
     base.parent_id = text(&p["parent_id"]).or_else(|| text(&p["parent_item_id"]));
     base.native_id = text(&p["id"])
         .or_else(|| text(&p["item_id"]))
         .or_else(|| text(&p["client_id"]));
     let is_item = kind == "event_msg"
         && matches!(p["type"].as_str(), Some("item_started" | "item_completed"));
-    let raw = if is_item { &p["item"] } else { &p };
+    let raw = if is_item { &p["item"] } else { p };
     if is_item {
         base.native_id = text(&raw["id"]).or(base.native_id);
         base.parent_id = text(&raw["parent_id"]).or(base.parent_id);
     }
-    classify(&kind, &p, &mut state, base.clone(), &mut events, None)?;
+    classify(kind, p, &mut state, base.clone(), &mut events, None)?;
     if events.is_empty() && kind == "event_msg" {
         base.kind = match p["type"].as_str() {
             Some("user_message") => Kind::Message(Role::User),
@@ -71,10 +72,22 @@ pub(super) fn project(
     for mut event in events {
         let mut blocks = vec![];
         if reasoning && kind == "response_item" && p["type"] == "reasoning" {
-            // Keep the position only. Summary, text and ciphertext stay private.
             event.kind = Kind::Reasoning;
             event.bytes = None;
             event.fingerprint = None;
+            #[cfg(feature = "transcript-reasoning-summaries")]
+            if _summaries && let Some(parts) = p["summary"].as_array() {
+                // Never fall back to reasoning_text or notification payloads.
+                let summary = parts
+                    .iter()
+                    .filter(|part| part["type"] == "summary_text")
+                    .filter_map(|part| part["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !summary.is_empty() {
+                    blocks.push(Block::ReasoningSummary(summary));
+                }
+            }
         }
         match event.kind {
             Kind::Message(Role::Unknown) => blocks.push(Block::Unsupported),
@@ -92,11 +105,7 @@ pub(super) fn project(
             }
             Kind::ToolCall | Kind::ToolResult => tool(raw, &mut event, &mut blocks),
             Kind::RuntimeError => {
-                let error = if p["type"] == "error" {
-                    &p
-                } else {
-                    &p["error"]
-                };
+                let error = if p["type"] == "error" { p } else { &p["error"] };
                 if let Some(msg) = error.as_str().or_else(|| error["message"].as_str()) {
                     blocks.push(Block::Error(msg.into()));
                 }
@@ -288,5 +297,41 @@ fn tool(raw: &Value, event: &mut Event, blocks: &mut Vec<Block>) {
             event.status = Some(Status::Success)
         }
         _ => {}
+    }
+}
+
+impl ContentRecord {
+    /// Codex result text with a leading Chunk ID envelope removed when present.
+    /// Joins output fragments with newlines. Raw blocks and exit evidence stay intact.
+    /// Only call for shell results identified by the corresponding tool call.
+    pub fn codex_shell_output(&self) -> Option<std::borrow::Cow<'_, str>> {
+        use std::borrow::Cow;
+        if self.event.runtime != Runtime::Codex || self.event.kind != Kind::ToolResult {
+            return None;
+        }
+        let mut fragments = self.blocks.iter().filter_map(|block| match block {
+            Block::Output(text) => Some(text.as_str()),
+            _ => None,
+        });
+        let mut text = Cow::Borrowed(fragments.next()?);
+        for fragment in fragments {
+            text.to_mut().push('\n');
+            text.to_mut().push_str(fragment);
+        }
+        if text.starts_with("Chunk ID:") {
+            for marker in ["\nFinal output:\n", "\nOutput:\n"] {
+                if let Some(index) = text.find(marker) {
+                    let offset = index + marker.len();
+                    match &mut text {
+                        Cow::Borrowed(s) => *s = &s[offset..],
+                        Cow::Owned(s) => {
+                            s.drain(..offset);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        Some(text)
     }
 }

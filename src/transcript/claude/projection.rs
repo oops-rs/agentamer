@@ -81,6 +81,7 @@ pub(super) fn emit(
     mut base: Event,
     out: &mut Vec<ContentRecord>,
     reasoning: bool,
+    _summaries: bool,
 ) -> Result<(), Diagnostic> {
     let m = &r["message"];
     base.turn_id = label(&r["turnId"]);
@@ -148,11 +149,20 @@ pub(super) fn emit(
         let mut blocks = Vec::new();
         match b["type"].as_str() {
             Some("thinking" | "redacted_thinking") if reasoning => {
-                // Keep the ordinal only. Text, signature and size stay private.
                 e.kind = Kind::Reasoning;
                 e.bytes = None;
                 e.fingerprint = None;
                 e.status = None;
+                #[cfg(feature = "transcript-reasoning-summaries")]
+                if _summaries
+                    && role == Some(Role::Assistant)
+                    && m["role"] == "assistant"
+                    && b["type"] == "thinking"
+                    && m["model"].as_str().is_some_and(summarizes_thinking)
+                    && let Some(summary) = b["thinking"].as_str().filter(|s| !s.is_empty())
+                {
+                    blocks.push(Block::ReasoningSummary(summary.into()));
+                }
             }
             Some("thinking" | "redacted_thinking") => continue,
             None if b.is_null() => continue,
@@ -223,6 +233,42 @@ pub(super) fn emit(
         }
     }
     Ok(())
+}
+
+// Standard Anthropic Messages responses only. Exact IDs prevent an old,
+// custom or missing model from inheriting another message's permission.
+#[cfg(feature = "transcript-reasoning-summaries")]
+fn summarizes_thinking(model: &str) -> bool {
+    matches!(
+        model,
+        "claude-sonnet-4-0"
+            | "claude-sonnet-4-20250514"
+            | "claude-opus-4-0"
+            | "claude-opus-4-20250514"
+            | "claude-opus-4-1"
+            | "claude-opus-4-1-20250805"
+            | "claude-sonnet-4-5"
+            | "claude-sonnet-4-5-20250929"
+            | "claude-haiku-4-5"
+            | "claude-haiku-4-5-20251001"
+            | "claude-opus-4-5"
+            | "claude-opus-4-5-20251101"
+            | "claude-sonnet-4-6"
+            | "claude-opus-4-6"
+            | "claude-opus-4-7"
+            | "claude-opus-4-8"
+            | "claude-opus-5"
+            | "claude-sonnet-5"
+            | "claude-opus-5-5"
+            | "claude-sonnet-5-5"
+            | "claude-haiku-5-5"
+            | "claude-fable-5"
+            | "claude-fable-5-1"
+            | "claude-fable-5-2"
+            | "claude-mythos-5"
+            | "claude-mythos-5-1"
+            | "claude-mythos-5-2"
+    )
 }
 
 #[cfg(test)]
