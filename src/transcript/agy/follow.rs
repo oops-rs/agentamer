@@ -22,6 +22,7 @@ const STALE: [u8; 16] = [0; 16];
 /// on close and sidecar removal, block journal-mode changes and retain a
 /// deleted file or prevent rename/deletion. Budget for three file handles,
 /// shared memory and about 2 MiB of SQLite page cache per active database.
+/// A WAL rebuild can temporarily request up to 2,592 4 KiB cache pages.
 /// Call [`release_cache`](Self::release_cache) when a watcher goes idle.
 /// After release, restart or WAL rollover, validation can scan all prior step shapes.
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -258,6 +259,8 @@ pub(in crate::transcript) fn follow(
     // open transaction between calls. Clones and retries may lose the
     // accelerator and must work identically with a full scan.
     let mut cache = state.live.take().unwrap_or_default();
+    // Retain only a size estimate across invalidation, never old evidence.
+    let rebuild_pages = cache.tree.as_ref().map(live::Tree::pages);
     let probe = open(source, limits)?;
     let files = live::files(source);
     if files.is_none() || cache.files != files {
@@ -288,6 +291,7 @@ pub(in crate::transcript) fn follow(
     } else {
         before.filter(|s| Some(*s) == live::stamp(&probe, source))
     };
+    let mut restore_cache = None;
     if !unchanged {
         let changed = match (cache.stamp, stamp) {
             (Some(old), Some(new)) if old != new && cache.complete(state) => cache
@@ -311,6 +315,21 @@ pub(in crate::transcript) fn follow(
                 }
             }
         } else if let Some(high) = state.high {
+            // After rollover we must verify the entire prefix. Keep the
+            // pages hot for dbstat only when the working set can fit.
+            if stamp.is_some()
+                && through.is_none()
+                && let Some(pages @ 512..=2560) = rebuild_pages
+            {
+                let previous: Result<i64, _> = tx.query_row("PRAGMA cache_size", [], |r| r.get(0));
+                if let Ok(old) = previous
+                    && tx
+                        .pragma_update(None, "cache_size", pages as i64 + 32)
+                        .is_ok()
+                {
+                    restore_cache = Some(old);
+                }
+            }
             cache = live::Cache::default();
             let mut sum = Sum::default();
             let mut tracked = state.tracked.iter().map(|t| t.0).peekable();
@@ -424,6 +443,10 @@ pub(in crate::transcript) fn follow(
         cache.tree = live::Tree::load(&tx, &cache, &tracked);
     }
     tx.rollback().map_err(sql)?;
+    if let Some(previous) = restore_cache {
+        db.pragma_update(None, "cache_size", previous)
+            .map_err(sql)?;
+    }
     cache.files = files;
     cache.db = Some(db);
     out.next = AgyFollow {

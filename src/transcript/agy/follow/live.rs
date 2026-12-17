@@ -172,6 +172,11 @@ fn schema(tx: &Connection) -> Option<i64> {
 }
 
 impl Tree {
+    // Exclude overflow pages. The shape scan reads SQLite record headers.
+    pub fn pages(&self) -> usize {
+        self.nodes.len()
+    }
+
     // dbstat paths order the tree by key, including each cell’s overflow chain.
     pub fn load(tx: &Connection, cache: &Cache, tracked: &[(i64, [u8; 16])]) -> Option<Self> {
         // INTEGER PRIMARY KEY DESC can have a separate index. Only an

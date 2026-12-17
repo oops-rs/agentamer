@@ -64,6 +64,23 @@ Measure SQLite and WAL reads separately.
   traversal. Writes during partial catch-up can also require rescanning.
   There is no worst-case constant bound across checkpoints or restarts.
 
+### Checkpoint rebuilds
+
+After a WAL change invalidates the page map, an unrestricted live follow
+with a stable WAL snapshot still validates the full prefix. For a prior
+steps tree of 512–2,560 non-overflow pages, the connection temporarily
+requests that many 4 KiB cache pages plus 32, so the subsequent dbstat
+traversal can reuse pages. The prior page count is only a sizing hint.
+The old cache setting is restored before retaining the connection. Larger
+trees, serialized restarts and polls with `through` retain the usual budget.
+
+In the synthetic macOS Plan C benchmark (`wal-rollover`, 2,000 planner
+steps of 3,900 text bytes), database and WAL syscall bytes fell from
+16,470,376 to 8,253,800 compared with 0.4.0. Warm process peak RSS rose
+from about 9.9 to 18.0 MB. At 10,000 steps rollover still read 82,145,640
+bytes. Steady `wal-append` read 82,364 bytes in both versions at both sizes.
+These are reads delivered to the process. Cold storage cost is unknown.
+
 ## Why an append cannot mask a deletion
 
 A second read-only connection samples the WAL header and committed frame

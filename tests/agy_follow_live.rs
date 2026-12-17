@@ -197,3 +197,34 @@ fn settled_overflow_format_change_after_pending_page_reuse_resets() {
         ));
     }
 }
+
+#[test]
+fn auto_checkpoint_rebuild_keeps_historical_checks() {
+    let (_dir, db, reader) = fixture(3912);
+    db.execute_batch(
+        "WITH RECURSIVE n(i) AS (VALUES(400) UNION ALL SELECT i+1 FROM n WHERE i<999)
+         INSERT INTO steps(idx,step_type,status,step_format,step_payload)
+         SELECT i,15,3,0,zeroblob(3912) FROM n;
+         PRAGMA wal_autocheckpoint=1;",
+    )
+    .unwrap();
+    let view = reader.content();
+    let mut state = drain(&view);
+    for idx in 1000..1004 {
+        db.execute(
+            "INSERT INTO steps(idx,step_type,status,step_format,step_payload)
+                    VALUES(?1,15,3,0,zeroblob(3912))",
+            [idx],
+        )
+        .unwrap();
+        let page = view.poll_agy(&state, None, Limits::default()).unwrap();
+        assert_eq!(page.records.len(), 1);
+        state = page.next;
+    }
+    db.execute_batch("UPDATE steps SET status=5 WHERE idx=42")
+        .unwrap();
+    assert!(matches!(
+        view.poll_agy(&state, None, Limits::default()),
+        Err(Error::Reset)
+    ));
+}
