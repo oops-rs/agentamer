@@ -94,6 +94,10 @@ pub struct ContentRecord {
     pub request_ref: Option<String>,
     /// Claude leafUuid, independent of the parent link.
     pub leaf_id: Option<String>,
+    /// Whether the agy steps table reports an in-progress state. A terminal
+    /// status does not guarantee immutability. Unknown states return None.
+    #[cfg(feature = "transcript-agy")]
+    pub agy_step_pending: Option<bool>,
     pub blocks: Vec<Block>,
 }
 
@@ -106,6 +110,8 @@ impl ContentRecord {
             message_id: None,
             request_ref: None,
             leaf_id: None,
+            #[cfg(feature = "transcript-agy")]
+            agy_step_pending: None,
         }
     }
 }
@@ -172,6 +178,35 @@ impl ContentReader<'_> {
         self.read(cursor, limits, true)
     }
 
+    /// Recheck just the agy steps covered by a saved nonempty forward
+    /// edge. Returns the number of blob bytes checked. No content is
+    /// projected and no cursor advances. A mismatch returns Error::Reset.
+    /// This covers a whole page only if it fit within the step window.
+    #[cfg(feature = "transcript-agy")]
+    pub fn verify_agy_steps(&self, cursor: &ContentCursor, limits: Limits) -> Result<u64, Error> {
+        if self.0.runtime != Runtime::Agy {
+            return Err(Error::InvalidSource);
+        }
+        let binding = self.binding(cursor, limits)?;
+        let bytes = agy::verify_steps(self.0, cursor, limits)?;
+        if self.0.check()? != binding {
+            return Err(Error::Reset);
+        }
+        Ok(bytes)
+    }
+
+    fn binding(&self, cursor: &ContentCursor, limits: Limits) -> Result<[u8; 32], Error> {
+        validate(limits)?;
+        let binding = self.0.check()?;
+        match (cursor.version, cursor.binding) {
+            (0, None) => {}
+            (1, Some(b)) if b == binding => {}
+            (1, Some(_)) => return Err(Error::Reset),
+            _ => return Err(Error::InvalidCursor),
+        }
+        Ok(binding)
+    }
+
     fn read(
         &self,
         cursor: &ContentCursor,
@@ -179,14 +214,7 @@ impl ContentReader<'_> {
         reverse: bool,
     ) -> Result<ContentPage, Error> {
         let source = self.0;
-        validate(limits)?;
-        let binding = source.check()?;
-        match (cursor.version, cursor.binding) {
-            (0, None) => {}
-            (1, Some(b)) if b == binding => {}
-            (1, Some(_)) => return Err(Error::Reset),
-            _ => return Err(Error::InvalidCursor),
-        }
+        let binding = self.binding(cursor, limits)?;
         let mut page = match source.runtime {
             #[cfg(feature = "transcript-agy")]
             Runtime::Agy => agy::content_page(source, cursor, limits, reverse)?,

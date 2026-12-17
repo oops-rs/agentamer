@@ -2,7 +2,7 @@
 #[cfg(feature = "transcript-content")]
 mod pages;
 #[cfg(feature = "transcript-content")]
-pub(super) use pages::{ContentState, content_page};
+pub(super) use pages::{ContentState, content_page, verify_steps};
 mod decode;
 mod proto;
 

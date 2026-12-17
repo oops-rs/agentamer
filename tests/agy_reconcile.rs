@@ -196,3 +196,55 @@ fn invalid_windows_fail_without_reading_steps() {
         .is_ok()
     );
 }
+
+#[cfg(feature = "transcript-content")]
+#[test]
+fn audit_retained_edges_without_replaying_or_reading_later_steps() {
+    for status in [1, 2, 8, 9, 11, 3, 99] {
+        let (_dir, db, source) = db(60);
+        put(&db, 10, status, b'x');
+        let transcript = Transcript::open(source.clone().agy_step_window(3)).unwrap();
+        let reader = transcript.content();
+        let first = reader.poll(&ContentCursor::default(), limit(3)).unwrap();
+        let saved = serde_json::to_vec(&first.next).unwrap();
+        assert_eq!(
+            first.records[1].agy_step_pending,
+            match status {
+                99 => None,
+                3 => Some(false),
+                _ => Some(true),
+            }
+        );
+        let last = reader.latest(limit(3)).unwrap();
+        assert!(matches!(
+            reader.verify_agy_steps(last.earlier.as_ref().unwrap(), limit(3)),
+            Err(Error::InvalidCursor)
+        ));
+        assert!(matches!(
+            reader.verify_agy_steps(&ContentCursor::default(), limit(3)),
+            Err(Error::InvalidCursor)
+        ));
+        let cursor = serde_json::from_slice(&saved).unwrap();
+        let legacy = Transcript::open(source).unwrap();
+        assert!(matches!(
+            legacy.content().verify_agy_steps(&cursor, limit(3)),
+            Err(Error::Reset)
+        ));
+        // Exactly three 10-byte records, even though there are 57 successors.
+        assert_eq!(reader.verify_agy_steps(&cursor, limit(3)).unwrap(), 30);
+        put(&db, 10, 3, b'y');
+        assert!(matches!(
+            reader.verify_agy_steps(&cursor, limit(3)),
+            Err(Error::Reset)
+        ));
+        assert_eq!(reader.verify_agy_steps(&last.next, limit(3)).unwrap(), 30);
+        assert!(
+            reader
+                .poll(&last.next, limit(1))
+                .unwrap()
+                .records
+                .is_empty()
+        );
+        assert_eq!(serde_json::to_vec(&cursor).unwrap(), saved);
+    }
+}

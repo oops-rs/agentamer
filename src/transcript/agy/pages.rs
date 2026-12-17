@@ -7,6 +7,43 @@ pub(in crate::transcript) struct ContentState {
     before: bool,
 }
 
+fn check_edge(
+    tx: &Connection,
+    source: &Source,
+    cursor: &ContentCursor,
+    limits: Limits,
+    batch: &mut Batch,
+) -> Result<(String, String), Error> {
+    let id = identity(tx)?;
+    if source.expected.as_ref().is_some_and(|s| s != &id.0) {
+        return Err(Error::SessionMismatch);
+    }
+    if cursor.version != 0 {
+        let state = cursor.agy.as_ref().ok_or(Error::InvalidCursor)?;
+        if state.identity != id || cursor.session.as_ref() != Some(&id.0) {
+            return Err(Error::Reset);
+        }
+        verify(tx, STEPS, &state.tail, source.step_window, limits, batch)?;
+    }
+    Ok(id)
+}
+
+pub(in crate::transcript) fn verify_steps(
+    source: &Source,
+    cursor: &ContentCursor,
+    limits: Limits,
+) -> Result<u64, Error> {
+    let state = cursor.agy.as_ref().ok_or(Error::InvalidCursor)?;
+    if cursor.version == 0 || state.before || state.tail.0.is_empty() {
+        return Err(Error::InvalidCursor);
+    }
+    let mut db = open(source, limits)?;
+    let tx = db.transaction().map_err(sql)?;
+    let mut batch = Batch::default();
+    check_edge(&tx, source, cursor, limits, &mut batch)?;
+    Ok(batch.bytes_read)
+}
+
 pub(in crate::transcript) fn content_page(
     source: &Source,
     cursor: &ContentCursor,
@@ -16,20 +53,13 @@ pub(in crate::transcript) fn content_page(
     let width = source.step_window;
     let mut db = open(source, limits)?;
     let tx = db.transaction().map_err(sql)?;
-    let id = identity(&tx)?;
-    if source.expected.as_ref().is_some_and(|s| s != &id.0) {
-        return Err(Error::SessionMismatch);
-    }
     let mut batch = Batch::default();
+    let id = check_edge(&tx, source, cursor, limits, &mut batch)?;
     // A gap is represented by the last index to its left. Before-edges
     // also retain the first row on the right to catch edits to that page.
     let mut previous = Tail::default();
     if cursor.version != 0 {
         let state = cursor.agy.as_ref().ok_or(Error::InvalidCursor)?;
-        if state.identity != id || cursor.session.as_ref() != Some(&id.0) {
-            return Err(Error::Reset);
-        }
-        verify(&tx, STEPS, &state.tail, width, limits, &mut batch)?;
         previous = state.tail.clone();
         if state.before {
             // First row on the right will be returned by a forward replay.
@@ -68,8 +98,17 @@ pub(in crate::transcript) fn content_page(
         let decoded = row.decode(&id.0, source, true);
         let [first, second] = decoded.blocks;
         blocks += first.len() + second.len();
-        let primary = ContentRecord::new(decoded.first, first);
-        let extra = decoded.second.map(|e| ContentRecord::new(e, second));
+        let record = |event, blocks| {
+            let mut item = ContentRecord::new(event, blocks);
+            item.agy_step_pending = match row.status {
+                1 | 2 | 8 | 9 | 11 => Some(true),
+                3..=7 | 12 => Some(false),
+                _ => None,
+            };
+            item
+        };
+        let primary = record(decoded.first, first);
+        let extra = decoded.second.map(|e| record(e, second));
         if edges.len() == width + 1 {
             edges.remove(if reverse { 0 } else { 1 });
         }
