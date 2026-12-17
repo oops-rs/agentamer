@@ -245,10 +245,14 @@ pub(super) fn step(
                 {
                     let command = payload.required(2)?;
                     #[cfg(feature = "transcript-content")]
-                    if let Some(out) = blocks
-                        && let Some(cmd) = command.text(6)?
-                    {
-                        out[0].push(Block::Command(cmd.into()));
+                    if let Some(out) = blocks {
+                        if let Some(cmd) = command.text(6)? {
+                            out[0].push(Block::Command(cmd.into()));
+                        }
+                        // Optional cwd must not invalidate command or exit evidence.
+                        if let Ok(Some(cwd)) = command.text(7) {
+                            out[0].push(Block::WorkingDirectory(cwd.into()));
+                        }
                     }
                     if command.number(8)?.unwrap_or_default() == 0 {
                         output.exit_code = Some(

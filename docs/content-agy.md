@@ -54,7 +54,11 @@ databases, including the 65,536-byte user fixture in `transcript_bench.rs`.
 * Tool metadata 29 overrides 4 for name and JSON arguments. Original ID
   correlates the call with its result. Result 140.2 exposes output 1,
   media 4, full output URI 7 and typed RunCommand payload 6 with command
-  line 6. Step error 31.1 remains separate from output. JSON-only commands,
+  line 6 and working directory 7. For terminal `run_command` steps with
+  the exact RunCommand Any type URL, these independent strings appear
+  only on the call after raw arguments. Duplicate, wrong-wire or invalid
+  UTF-8 cwd fields are skipped when the message framing is valid.
+  Step error 31.1 remains separate from output. JSON-only commands,
   edit paths, targets and replacements remain in raw Arguments. There is
   no JSON dependency in this feature pair. No separate stderr is inferred.
 * Common Media uses MIME 1 and URI 5, source URI 25 or media ID 8.
