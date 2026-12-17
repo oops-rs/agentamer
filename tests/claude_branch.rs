@@ -86,3 +86,46 @@ fn physical_branch_evidence() {
     assert_eq!(r[8].leaf_id, None);
     assert_eq!(r[8].event.parent_id, None);
 }
+
+#[test]
+fn non_sidechain_siblings_can_reuse_a_tool_id_without_selecting_a_leaf() {
+    let mut f = tempfile::NamedTempFile::new().unwrap();
+    let mut offsets = Vec::new();
+    for row in [
+        json!({"type":"user","uuid":"root","message":{"content":"start"}}),
+        json!({"type":"assistant","uuid":"left","parentUuid":"root","message":{"content":[{"type":"thinking","thinking":"DO-NOT-EXPORT"},{"type":"tool_use","id":"tool","name":"test","input":{}}]}}),
+        json!({"type":"user","uuid":"one","parentUuid":"left","message":{"content":[{"type":"tool_result","tool_use_id":"tool","content":"first"}]}}),
+        json!({"type":"assistant","uuid":"private","parentUuid":"root","message":{"content":[{"type":"redacted_thinking","data":"DO-NOT-EXPORT"}]}}),
+        json!({"type":"assistant","uuid":"right","parentUuid":"root","message":{"content":[{"type":"tool_use","id":"tool","name":"test","input":{}}]}}),
+        json!({"type":"user","uuid":"two","parentUuid":"right","message":{"content":[{"type":"tool_result","tool_use_id":"tool","content":"second"}]}}),
+        json!({"type":"summary","leafUuid":"one","summary":"earlier branch"}),
+    ] {
+        offsets.push(f.as_file().metadata().unwrap().len());
+        writeln!(f, "{row}").unwrap();
+    }
+    let t = Transcript::open(Source::claude(f.path())).unwrap();
+    let page = t.content().latest(Limits::default()).unwrap();
+    let records = &page.records;
+    assert_eq!(records.len(), 7);
+    assert!(records.iter().all(|r| !r.event.sidechain));
+    assert!(records[3].blocks.is_empty());
+    for (r, offset) in records.iter().zip(offsets) {
+        assert_eq!((r.event.position, r.event.index), (offset, 0));
+    }
+    for i in [1, 4] {
+        assert_eq!(records[i].event.kind, Kind::ToolCall);
+        assert_eq!(records[i].event.call_id.as_deref(), Some("tool"));
+        assert_eq!(records[i + 1].event.call_id, records[i].event.call_id);
+        assert_eq!(records[i + 1].event.parent_id, records[i].event.native_id);
+    }
+    assert_eq!(records[2].blocks, [Block::Output("first".into())]);
+    assert_eq!(records[5].blocks, [Block::Output("second".into())]);
+    assert_eq!(records[6].leaf_id, records[2].event.native_id);
+    assert!(
+        !serde_json::to_string(&page.next)
+            .unwrap()
+            .contains("DO-NOT-EXPORT")
+    );
+    assert!(!format!("{records:?}").contains("DO-NOT-EXPORT"));
+    assert_eq!(t.context_snapshot().unwrap().compactions, 0);
+}

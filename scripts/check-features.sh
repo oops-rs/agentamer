@@ -11,7 +11,8 @@ cargo test --locked --no-default-features --features "acp,$readers" --test acp_o
 cargo test --locked --no-default-features --features transcript-claude,serde_json/preserve_order --test claude_transcript
 cargo run --locked --no-default-features --features acp-test-support --example acp_workspace
 for reader in transcript-codex transcript-claude transcript-agy; do
-    cargo test --locked --no-default-features --features "transcript-content,$reader" --lib --test content_jsonl --test content_agy --test rc_jsonl --test rc_agy
+    cargo test --locked --no-default-features --features "transcript-content,$reader" --lib --test content_jsonl --test content_agy --test rc_jsonl --test rc_agy \
+        --test agy_command --test agy_reconcile --test codex_scope --test claude_branch
 done
 cargo test --locked --no-default-features --features "transcript-content,$readers" --test rc_evidence
 cargo run --locked --no-default-features --features "transcript-content,$readers" --example content_pages
