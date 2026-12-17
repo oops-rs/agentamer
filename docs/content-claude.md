@@ -7,7 +7,20 @@ uses the first available requestId, message.id or requestRef on that line.
 The message_id and request_ref fields preserve the two alternate IDs.
 There is no cross-line alias resolution, usage accounting or active-branch
 selection. Transcript-only messages and synthetic responses are injected.
-Summary messages remain separate from compaction boundaries.
+
+Both top-level `summary` records and injected `user` messages with
+`isCompactSummary: true` carry `Role::Summary`. Their origins are
+`ClaudeSummary` and `ClaudeCompactSummary`, respectively. Neither contributes
+usage. System compaction boundaries remain separate events.
+
+`leaf_id` preserves a valid envelope `leafUuid` independently of
+`event.parent_id`, including on sidechains and unknown record types.
+IDs must be nonempty strings of at most 256 bytes without control characters.
+For top-level summaries only, a missing or invalid `parentUuid` still falls
+back to the leaf. Equal values cannot establish whether the parent was
+explicit. Follow physical positions for ordering. A leaf alone does not
+identify the active branch.
+
 System events use ClaudeSystem. Assistant API errors use ClaudeAssistantError.
 Block::ErrorClass carries the native error category separately from Block::Stop.
 A category or stop reason may be missing. Neither establishes retry eligibility.

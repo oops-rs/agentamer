@@ -112,7 +112,6 @@ pub(super) fn emit(
         Some("system") => &r["content"],
         Some("summary") => {
             base.kind = Kind::Message(Role::Summary);
-            base.parent_id = base.parent_id.or_else(|| label(&r["leafUuid"]));
             &r["summary"]
         }
         Some("attachment") => {
