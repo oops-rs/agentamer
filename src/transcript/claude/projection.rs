@@ -81,6 +81,7 @@ pub(super) fn emit(
     mut base: Event,
     out: &mut Vec<ContentRecord>,
     reasoning: bool,
+    _summaries: bool,
 ) -> Result<(), Diagnostic> {
     let m = &r["message"];
     base.turn_id = label(&r["turnId"]);

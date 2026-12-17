@@ -1,5 +1,45 @@
 //! Append-only JSONL. An unterminated line is never committed.
 use super::*;
+use serde_json::Value;
+use std::cell::OnceCell;
+
+// Shared only for the lifetime of a physical line. Neither projection may
+// mutate the decoded tree or inherit the other's replay decisions.
+pub(super) struct Line<'a> {
+    raw: &'a [u8],
+    value: OnceCell<Result<Value, Diagnostic>>,
+    #[cfg(feature = "transcript-codex")]
+    pub expected: Option<&'a String>,
+    #[cfg(feature = "transcript-codex")]
+    pub envelope: OnceCell<Result<codex::Record<'a>, Diagnostic>>,
+}
+impl<'a> Line<'a> {
+    pub fn new(raw: &'a [u8], _expected: Option<&'a String>) -> Self {
+        Self {
+            raw,
+            value: OnceCell::new(),
+            #[cfg(feature = "transcript-codex")]
+            expected: _expected,
+            #[cfg(feature = "transcript-codex")]
+            envelope: OnceCell::new(),
+        }
+    }
+    pub fn raw(&self) -> &'a [u8] {
+        self.raw
+    }
+    pub fn value(&self, bytes: &[u8]) -> Result<&Value, Diagnostic> {
+        self.value
+            .get_or_init(|| {
+                if dense(bytes) {
+                    return Err(Diagnostic::Oversized);
+                }
+                crate::checked_json::parse(bytes).ok_or(Diagnostic::Malformed)
+            })
+            .as_ref()
+            .map_err(|d| *d)
+    }
+}
+
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -122,13 +162,7 @@ pub(super) fn scan(
     Ok(progress)
 }
 
-pub(super) fn poll(source: &Source, limits: Limits, batch: &mut Batch) -> Result<(), Error> {
-    let (mut file, meta) = open(source)?;
-    let cursor = &mut batch.next;
-    if Some(source.binding(&meta)?) != cursor.binding {
-        return Err(Error::Reset);
-    }
-    let mut state = active(cursor.jsonl.take(), cursor.version)?;
+pub(super) fn prepare(source: &Source, cursor: &mut Cursor) -> Result<(), Error> {
     match source.runtime {
         #[cfg(feature = "transcript-codex")]
         Runtime::Codex => cursor.codex = Some(active(cursor.codex.take(), cursor.version)?),
@@ -136,6 +170,91 @@ pub(super) fn poll(source: &Source, limits: Limits, batch: &mut Batch) -> Result
         Runtime::Claude => cursor.claude = Some(active(cursor.claude.take(), cursor.version)?),
         _ => return Err(Error::Unsupported),
     }
+    Ok(())
+}
+
+pub(super) fn project(
+    source: &Source,
+    cursor: &mut Cursor,
+    out: &mut Vec<Event>,
+    position: u64,
+    size: u64,
+    line: Option<&Line<'_>>,
+) -> Result<bool, Error> {
+    let base = Event {
+        runtime: source.runtime,
+        position,
+        session_id: cursor.session.clone(),
+        ..Default::default()
+    };
+
+    let before = out.len();
+    let result = if let Some(line) = line {
+        match source.runtime {
+            #[cfg(feature = "transcript-codex")]
+            Runtime::Codex => codex::parse(
+                line,
+                cursor.codex.as_mut().ok_or(Error::InvalidCursor)?,
+                base.clone(),
+                out,
+                source.key.as_ref(),
+            ),
+            #[cfg(feature = "transcript-claude")]
+            Runtime::Claude => claude::parse(
+                line,
+                cursor.claude.as_mut().ok_or(Error::InvalidCursor)?,
+                base.clone(),
+                out,
+                source.key.as_ref(),
+            ),
+            _ => return Err(Error::Unsupported),
+        }
+    } else {
+        Err(Diagnostic::Oversized)
+    };
+    if let Err(reason) = result {
+        out.truncate(before);
+        out.push(Event {
+            kind: Kind::Diagnostic(reason),
+            bytes: Some(size),
+            ..base
+        });
+    }
+    for (index, event) in out[before..].iter_mut().enumerate() {
+        event.index = index as u32;
+        cursor.identify(source, event)?;
+    }
+    Ok(out.len() < 65536)
+}
+
+#[cfg(feature = "transcript-content")]
+impl State {
+    pub fn matches_edge(&self, offset: u64, skipping: Option<u64>, anchor: [u8; 32]) -> bool {
+        (self.offset, self.skipping, self.anchor) == (offset, skipping, anchor)
+    }
+    pub fn from_edge(
+        offset: u64,
+        skipping: Option<u64>,
+        anchor: [u8; 32],
+        meta: &fs::Metadata,
+    ) -> Self {
+        Self {
+            offset,
+            skipping,
+            anchor,
+            stamp: meta.modified().ok().map(|t| (meta.len(), t)),
+        }
+    }
+}
+
+pub(super) fn poll(source: &Source, limits: Limits, batch: &mut Batch) -> Result<(), Error> {
+    let (mut file, meta) = open(source)?;
+    let cursor = &mut batch.next;
+    if Some(source.binding(&meta)?) != cursor.binding {
+        return Err(Error::Reset);
+    }
+    let mut state = active(cursor.jsonl.take(), cursor.version)?;
+    prepare(source, cursor)?;
     let offset = state.offset;
     if state.skipping.is_some_and(|start| start > offset) {
         return Err(Error::InvalidCursor);
@@ -155,50 +274,15 @@ pub(super) fn poll(source: &Source, limits: Limits, batch: &mut Batch) -> Result
         state.skipping,
         limits,
         |position, size, payload| {
-            let base = Event {
-                runtime: source.runtime,
+            let line = payload.map(|bytes| Line::new(bytes, source.expected.as_ref()));
+            project(
+                source,
+                cursor,
+                &mut batch.events,
                 position,
-                session_id: cursor.session.clone(),
-                ..Default::default()
-            };
-            let out = &mut batch.events;
-            let before = out.len();
-            let result = if let Some(line) = payload {
-                match source.runtime {
-                    #[cfg(feature = "transcript-codex")]
-                    Runtime::Codex => codex::parse(
-                        line,
-                        cursor.codex.as_mut().ok_or(Error::InvalidCursor)?,
-                        base.clone(),
-                        out,
-                        source.key.as_ref(),
-                    ),
-                    #[cfg(feature = "transcript-claude")]
-                    Runtime::Claude => claude::parse(
-                        line,
-                        cursor.claude.as_mut().ok_or(Error::InvalidCursor)?,
-                        base.clone(),
-                        out,
-                        source.key.as_ref(),
-                    ),
-                    _ => return Err(Error::Unsupported),
-                }
-            } else {
-                Err(Diagnostic::Oversized)
-            };
-            if let Err(reason) = result {
-                out.truncate(before);
-                out.push(Event {
-                    kind: Kind::Diagnostic(reason),
-                    bytes: Some(size),
-                    ..base
-                });
-            }
-            for (index, event) in out[before..].iter_mut().enumerate() {
-                event.index = index as u32;
-                cursor.identify(source, event)?;
-            }
-            Ok(out.len() < 65536)
+                size,
+                line.as_ref(),
+            )
         },
     )?;
     state.offset = progress.offset;

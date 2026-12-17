@@ -133,6 +133,7 @@ pub struct Event {
     pub previous_window_id: Option<String>,
     pub kind: Kind,
     pub usage: Option<TokenUsage>,
+    /// Provider-recorded cumulative counters, never rebased by the reader.
     pub cumulative: Option<TokenUsage>,
     pub context_window: Option<u64>,
     pub tool_name: Option<String>,

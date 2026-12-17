@@ -3,7 +3,7 @@ use serde_json::json;
 
 // Default content keeps reasoning out entirely.
 fn project(line: &[u8], base: Event, out: &mut Vec<ContentRecord>) -> Result<(), Diagnostic> {
-    super::project(line, base, out, false)
+    super::project(&jsonl::Line::new(line, None), base, out, false, false)
 }
 
 fn read(kind: &str, p: Value) -> Vec<ContentRecord> {
@@ -86,7 +86,7 @@ fn metadata_ablation_and_physical_replay() {
         r#"{"type":"compacted","payload":{"message":"summary","window_id":"w"}}"#,
     ].iter().enumerate(){
         let base=Event{position:i as u64,..Default::default()};
-        parse(line.as_bytes(),&mut state,base.clone(),&mut meta,None).expect("valid synthetic rollout");
+        parse(&jsonl::Line::new(line.as_bytes(),None),&mut state,base.clone(),&mut meta,None).expect("valid synthetic rollout");
         project(line.as_bytes(),base,&mut content).expect("valid synthetic rollout");
     }
     assert_eq!(meta.len(), 2);

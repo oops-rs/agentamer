@@ -29,7 +29,7 @@ struct Identity {
     blocks: usize,
     session: Option<String>,
     child: bool,
-    reasoning: bool,
+    reasoning: Reasoning,
 }
 
 impl Identity {
@@ -37,7 +37,7 @@ impl Identity {
         &mut self,
         source: &Source,
         position: u64,
-        line: Option<&[u8]>,
+        line: Option<&jsonl::Line<'_>>,
         size: u64,
         out: &mut Vec<ContentRecord>,
     ) -> Result<(), Error> {
@@ -56,9 +56,21 @@ impl Identity {
         let result = if let Some(line) = line {
             match source.runtime {
                 #[cfg(feature = "transcript-codex")]
-                Runtime::Codex => codex::project(line, base.clone(), out, self.reasoning),
+                Runtime::Codex => codex::project(
+                    line,
+                    base.clone(),
+                    out,
+                    self.reasoning != Reasoning::Off,
+                    self.reasoning == Reasoning::Summaries,
+                ),
                 #[cfg(feature = "transcript-claude")]
-                Runtime::Claude => claude::project(line, base.clone(), out, self.reasoning),
+                Runtime::Claude => claude::project(
+                    line,
+                    base.clone(),
+                    out,
+                    self.reasoning != Reasoning::Off,
+                    self.reasoning == Reasoning::Summaries,
+                ),
                 _ => return Err(Error::Unsupported),
             }
         } else {
@@ -198,8 +210,10 @@ impl Backward<'_> {
                     };
                     let records = &mut self.page.records;
                     let first = records.len();
+                    let line =
+                        line.map(|bytes| jsonl::Line::new(bytes, self.source.expected.as_ref()));
                     self.identity
-                        .project(self.source, pos, line, size, records)?;
+                        .project(self.source, pos, line.as_ref(), size, records)?;
                     // Each group is kept whole, including multi-block results.
                     records[first..].reverse();
                     joined.clear();
@@ -269,7 +283,8 @@ fn header(
             ..limits
         },
         |pos, size, line| {
-            identity.project(source, pos, line, size, &mut Vec::new())?;
+            let line = line.map(|bytes| jsonl::Line::new(bytes, source.expected.as_ref()));
+            identity.project(source, pos, line.as_ref(), size, &mut Vec::new())?;
             Ok(false)
         },
     )?;
@@ -277,15 +292,43 @@ fn header(
     Ok(first.bytes_read)
 }
 
+impl ContentCursor {
+    /// Byte offset of the next unread line, only at a complete JSONL boundary.
+    /// A default cursor, SQLite edge or partial drain has no such offset.
+    pub fn line_boundary(&self) -> Option<u64> {
+        let edge = self.json.as_ref()?;
+        matches!(edge.cut, Cut::Boundary).then_some(edge.offset)
+    }
+}
+
+fn last_boundary(file: &mut fs::File, mut end: u64, budget: usize) -> Result<u64, Error> {
+    let mut chunk = vec![0; budget.min(8192)];
+    while end > 0 {
+        let start = end.saturating_sub(chunk.len() as u64);
+        file.seek(SeekFrom::Start(start)).map_err(|_| Error::Io)?;
+        let data = &mut chunk[..(end - start) as usize];
+        file.read_exact(data).map_err(|_| Error::Reset)?;
+        if let Some(i) = memchr::memrchr(b'\n', data) {
+            return Ok(start + i as u64 + 1);
+        }
+        end = start;
+    }
+    Ok(0)
+}
+
 pub(super) fn json_at(
     source: &Source,
-    offset: u64,
+    offset: Option<u64>,
     limits: Limits,
 ) -> Result<ContentCursor, Error> {
     let (mut file, meta) = jsonl::open(source)?;
     if source.binding(&meta)? != source.check()? {
         return Err(Error::Reset);
     }
+    let offset = match offset {
+        Some(n) => n,
+        None => last_boundary(&mut file, meta.len(), limits.bytes)?,
+    };
     if offset > meta.len() {
         return Err(Error::InvalidCursor);
     }
@@ -315,7 +358,8 @@ pub(super) fn json_page(
     cursor: &ContentCursor,
     limits: Limits,
     reverse: bool,
-    reasoning: bool,
+    reasoning: Reasoning,
+    mut joint: Option<&mut Batch>,
 ) -> Result<ContentPage, Error> {
     let (mut file, meta) = jsonl::open(source)?;
     if source.binding(&meta)? != source.check()? {
@@ -347,6 +391,22 @@ pub(super) fn json_page(
         identity.child = saved.child;
         (saved.offset, saved.cut)
     };
+    if let Some(batch) = joint.as_deref_mut() {
+        let next = &mut batch.next;
+        jsonl::prepare(source, next)?;
+        if next.version != 0 {
+            let state = next.jsonl.as_ref().ok_or(Error::InvalidCursor)?;
+            let saved = cursor.json.as_ref().ok_or(Error::InvalidCursor)?;
+            let skipping = match saved.cut {
+                Cut::Boundary => None,
+                Cut::Forward(start) => Some(start),
+                _ => return Err(Error::InvalidCursor),
+            };
+            if !state.matches_edge(edge, skipping, saved.anchor) {
+                return Err(Error::InvalidCursor);
+            }
+        }
+    }
     let locating = matches!(cut, Cut::Tail(_));
     let backwards = reverse || locating;
     let (prior, (offset, next_cut)) = if backwards {
@@ -375,8 +435,20 @@ pub(super) fn json_page(
             skipping,
             limits,
             |pos, size, payload| {
-                identity.project(source, pos, payload, size, &mut page.records)?;
-                Ok(page.records.len() < 65536 && identity.blocks < PAGE_BLOCKS)
+                let line = payload.map(|bytes| jsonl::Line::new(bytes, source.expected.as_ref()));
+                let mut more = true;
+                if let Some(batch) = joint.as_deref_mut() {
+                    more = jsonl::project(
+                        source,
+                        &mut batch.next,
+                        &mut batch.events,
+                        pos,
+                        size,
+                        line.as_ref(),
+                    )?;
+                }
+                identity.project(source, pos, line.as_ref(), size, &mut page.records)?;
+                Ok(more && page.records.len() < 65536 && identity.blocks < PAGE_BLOCKS)
             },
         )?;
         page.more = progress.more;
@@ -395,6 +467,23 @@ pub(super) fn json_page(
             !reverse || (matches!(next_cut, Cut::Boundary) && !page.pending && offset < len);
     }
     page.next = identity.edge(&mut file, &meta, offset, next_cut)?;
+    if let Some(batch) = joint {
+        let saved = page.next.json.as_ref().ok_or(Error::InvalidCursor)?;
+        let skipping = if let Cut::Forward(start) = saved.cut {
+            Some(start)
+        } else {
+            None
+        };
+        batch.next.jsonl = Some(jsonl::State::from_edge(
+            offset,
+            skipping,
+            saved.anchor,
+            &meta,
+        ));
+        batch.more = page.more;
+        batch.pending = page.pending;
+        batch.bytes_read = page.bytes_read;
+    }
     if let Some((offset, mark)) = prior {
         page.earlier = Some(identity.edge(&mut file, &meta, offset, mark)?);
     }

@@ -6,7 +6,7 @@ use serde_json::{Value, value::RawValue};
 
 // Borrow the payload so a compaction need never build a replacement tree.
 #[derive(Deserialize)]
-struct Record<'a> {
+pub(super) struct Record<'a> {
     #[serde(rename = "type")]
     kind: String,
     timestamp: Option<String>,
@@ -273,7 +273,7 @@ fn response(p: &Value, e: &mut Event, key: Option<&[u8; 32]>) -> Result<Kind, Di
 }
 
 pub(super) fn parse(
-    line: &[u8],
+    line: &jsonl::Line<'_>,
     state: &mut State,
     mut e: Event,
     out: &mut Vec<Event>,
@@ -285,23 +285,30 @@ pub(super) fn parse(
     let Decoded::Payload(kind, payload) = decode(line, state, &mut e, out)? else {
         return Ok(());
     };
-    classify(&kind, &payload, state, e, out, key)
+    classify(kind, payload, state, e, out, key)
 }
 
-enum Decoded {
+enum Decoded<'a> {
     Skip,
     Installed(#[cfg_attr(not(feature = "transcript-content"), allow(dead_code))] Option<String>),
-    Payload(String, Value),
+    Payload(&'a str, &'a Value),
 }
 
-fn decode(
-    line: &[u8],
+fn decode<'a>(
+    line: &'a jsonl::Line<'_>,
     state: &mut State,
     e: &mut Event,
     out: &mut Vec<Event>,
-) -> Result<Decoded, Diagnostic> {
-    let record: Record = serde_json::from_slice(line).map_err(|_| Diagnostic::Malformed)?;
-    e.timestamp = record.timestamp.filter(|s| s.len() <= 64);
+) -> Result<Decoded<'a>, Diagnostic> {
+    let record = line
+        .envelope
+        .get_or_init(|| serde_json::from_slice(line.raw()).map_err(|_| Diagnostic::Malformed))
+        .as_ref()
+        .map_err(|d| *d)?;
+    if record.kind != "session_meta" && e.session_id.is_none() {
+        e.session_id = line.expected.cloned();
+    }
+    e.timestamp = record.timestamp.as_ref().filter(|s| s.len() <= 64).cloned();
     if matches!(
         record.kind.as_str(),
         "world_state" | "retained_context" | "dynamic_tools_updated"
@@ -312,11 +319,7 @@ fn decode(
         let summary = state.installation(record.payload, e.clone(), out)?;
         return Ok(Decoded::Installed(summary));
     }
-    if super::jsonl::dense(record.payload.get().as_bytes()) {
-        return Err(Diagnostic::Oversized);
-    }
-    let p: Value =
-        crate::checked_json::parse(record.payload.get().as_bytes()).ok_or(Diagnostic::Malformed)?;
+    let p = line.value(record.payload.get().as_bytes())?;
     if !p.is_object() {
         return Err(Diagnostic::Malformed);
     }
@@ -330,7 +333,7 @@ fn decode(
     if let Some(turn) = text(&p["turn_id"]) {
         e.turn_id = Some(turn);
     }
-    Ok(Decoded::Payload(record.kind, p))
+    Ok(Decoded::Payload(&record.kind, p))
 }
 
 fn classify(
@@ -455,12 +458,13 @@ mod projection;
 
 #[cfg(feature = "transcript-content")]
 pub(super) fn project(
-    line: &[u8],
+    line: &jsonl::Line<'_>,
     base: Event,
     out: &mut Vec<ContentRecord>,
     reasoning: bool,
+    summaries: bool,
 ) -> Result<(), Diagnostic> {
-    projection::project(line, base, out, reasoning)
+    projection::project(line, base, out, reasoning, summaries)
 }
 
 #[cfg(test)]
@@ -485,7 +489,7 @@ mod tests {
                 } else {
                     let mut events = Vec::new();
                     parse(
-                        black_box(data.as_bytes()),
+                        &jsonl::Line::new(black_box(data.as_bytes()), None),
                         &mut State::default(),
                         Event::default(),
                         &mut events,

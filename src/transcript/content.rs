@@ -37,6 +37,8 @@ pub(super) fn check_projection(value: &serde_json::Value) -> Result<(), Diagnost
 #[non_exhaustive]
 pub enum Block {
     Text(String),
+    /// Explicitly requested provider summary. Never include this in search.
+    ReasoningSummary(String),
     /// Antigravity query fallback when user items and response are absent.
     /// This is not evidence that the runtime consumed a prompt.
     Query(String),
@@ -160,11 +162,18 @@ pub struct ContentPage {
     pub bytes_read: u64,
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Reasoning {
+    #[default]
+    Off,
+    Placeholders,
+    Summaries,
+}
 /// Short-lived view. Reading content requires calling this API explicitly.
-pub struct ContentReader<'a>(&'a Source, bool);
+pub struct ContentReader<'a>(&'a Source, Reasoning);
 impl Transcript {
     pub fn content(&self) -> ContentReader<'_> {
-        ContentReader(&self.source, false)
+        ContentReader(&self.source, Reasoning::Off)
     }
 }
 impl ContentReader<'_> {
@@ -174,7 +183,17 @@ impl ContentReader<'_> {
     /// later records of that line move up by one. Codex and Claude cursors
     /// bind to this setting: a cursor from the other setting returns Reset.
     pub fn reasoning_placeholders(mut self) -> Self {
-        self.1 = true;
+        self.1 = Reasoning::Placeholders;
+        self
+    }
+
+    /// Include only supported provider summaries. Positions match placeholder
+    /// mode. Switch modes by rebuilding the content view.
+    /// For Claude, opt in only for standard provider sessions with
+    /// summarized thinking. Exclude proxies and full-thinking accounts.
+    #[cfg(feature = "transcript-reasoning-summaries")]
+    pub fn reasoning_summaries(mut self) -> Self {
+        self.1 = Reasoning::Summaries;
         self
     }
 
@@ -185,6 +204,18 @@ impl ContentReader<'_> {
     /// first session header, as for `latest`.
     #[cfg(any(feature = "transcript-codex", feature = "transcript-claude"))]
     pub fn at_line(&self, offset: u64, limits: Limits) -> Result<ContentCursor, Error> {
+        self.seek_line(Some(offset), limits)
+    }
+
+    /// Start after the last newline, leaving an unfinished tail unread.
+    /// Scans backwards in bounded chunks until the boundary or byte zero.
+    #[cfg(any(feature = "transcript-codex", feature = "transcript-claude"))]
+    pub fn at_end(&self, limits: Limits) -> Result<ContentCursor, Error> {
+        self.seek_line(None, limits)
+    }
+
+    #[cfg(any(feature = "transcript-codex", feature = "transcript-claude"))]
+    fn seek_line(&self, offset: Option<u64>, limits: Limits) -> Result<ContentCursor, Error> {
         if !matches!(self.0.runtime, Runtime::Codex | Runtime::Claude) {
             return Err(Error::InvalidSource);
         }
@@ -275,11 +306,15 @@ impl ContentReader<'_> {
     // Placeholders change Codex and Claude indexes. Bind the projection to
     // them only when on, so cursors from 0.3.0 and 0.3.1 keep working.
     fn seal(&self, binding: [u8; 32]) -> [u8; 32] {
-        if !self.1 || self.0.runtime == Runtime::Agy {
+        if self.1 == Reasoning::Off || self.0.runtime == Runtime::Agy {
             return binding;
         }
         let mut h = Sha256::new();
-        h.update(b"agentamer reasoning placeholders\0");
+        if self.1 == Reasoning::Summaries {
+            h.update(b"agentamer reasoning summaries\0");
+        } else {
+            h.update(b"agentamer reasoning placeholders\0");
+        }
         h.update(binding);
         h.finalize().into()
     }
@@ -308,7 +343,9 @@ impl ContentReader<'_> {
             #[cfg(feature = "transcript-agy")]
             Runtime::Agy => agy::content_page(source, cursor, limits, reverse)?,
             #[cfg(any(feature = "transcript-codex", feature = "transcript-claude"))]
-            Runtime::Codex | Runtime::Claude => json_page(source, cursor, limits, reverse, self.1)?,
+            Runtime::Codex | Runtime::Claude => {
+                json_page(source, cursor, limits, reverse, self.1, None)?
+            }
             #[allow(unreachable_patterns)]
             _ => return Err(Error::Unsupported),
         };
@@ -327,3 +364,9 @@ impl ContentReader<'_> {
 mod lines;
 #[cfg(any(feature = "transcript-codex", feature = "transcript-claude"))]
 use lines::{JsonState, json_page};
+
+mod both;
+pub use both::*;
+
+mod user;
+pub use user::*;

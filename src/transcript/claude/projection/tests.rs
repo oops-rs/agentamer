@@ -3,7 +3,7 @@ use serde_json::json;
 
 // Default content keeps reasoning out entirely.
 fn project(line: &[u8], base: Event, out: &mut Vec<ContentRecord>) -> Result<(), Diagnostic> {
-    super::project(line, base, out, false)
+    super::project(&jsonl::Line::new(line, None), base, out, false, false)
 }
 
 fn read(row: Value) -> Vec<ContentRecord> {

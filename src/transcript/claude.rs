@@ -167,11 +167,8 @@ fn tool_result(event: &mut Event, block: &Value, meta: &Value, key: Option<&[u8;
     }
 }
 
-fn decode(line: &[u8], base: &mut Event) -> Result<Value, Diagnostic> {
-    if super::jsonl::dense(line) {
-        return Err(Diagnostic::Oversized);
-    }
-    let record: Value = crate::checked_json::parse(line).ok_or(Diagnostic::Malformed)?;
+fn decode<'a>(line: &'a jsonl::Line<'_>, base: &mut Event) -> Result<&'a Value, Diagnostic> {
+    let record = line.value(line.raw())?;
     if !record["isSidechain"].is_null() && !record["isSidechain"].is_boolean() {
         return Err(Diagnostic::Malformed);
     }
@@ -197,19 +194,20 @@ mod projection;
 
 #[cfg(feature = "transcript-content")]
 pub(super) fn project(
-    line: &[u8],
+    line: &jsonl::Line<'_>,
     mut base: Event,
     out: &mut Vec<ContentRecord>,
     reasoning: bool,
+    summaries: bool,
 ) -> Result<(), Diagnostic> {
     let record = decode(line, &mut base)?;
-    super::content::check_projection(&record)?;
+    super::content::check_projection(record)?;
     let leaf_id = label(&record["leafUuid"]);
     if record["type"] == "summary" && base.parent_id.is_none() {
         base.parent_id.clone_from(&leaf_id);
     }
     let begin = out.len();
-    projection::emit(&record, base, out, reasoning)?;
+    projection::emit(record, base, out, reasoning, summaries)?;
     for projected in &mut out[begin..] {
         projected.leaf_id.clone_from(&leaf_id);
         projected.origin = match record["type"].as_str() {
@@ -243,7 +241,7 @@ pub(super) fn project(
 }
 
 pub(super) fn parse(
-    line: &[u8],
+    line: &jsonl::Line<'_>,
     state: &mut State,
     mut base: Event,
     out: &mut Vec<Event>,
@@ -284,7 +282,7 @@ pub(super) fn parse(
         false
     };
     let start = out.len();
-    let role = classify(&record, &mut base, synthetic);
+    let role = classify(record, &mut base, synthetic);
     if role == Some(Role::Assistant) && !message["usage"].is_null() {
         let mut e = base.clone();
         e.kind = if e.request_id.is_none() {
