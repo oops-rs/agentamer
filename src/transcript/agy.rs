@@ -422,3 +422,33 @@ impl Record {
         decoded
     }
 }
+
+/// Selected fields of agy tool argument objects. Deserialize an authorized
+/// `Block::Arguments` explicitly with a JSON decoder. Ignore or redact its
+/// errors, which can include private values. These are requests only.
+/// For run_command, prefer typed result evidence for the executed command
+/// and working directory. Other argument keys remain in the original block.
+#[cfg(feature = "transcript-content")]
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+#[non_exhaustive]
+pub struct AgyToolArguments {
+    pub command_line: Option<String>,
+    pub cwd: Option<String>,
+    pub path: Option<String>,
+    pub target: Option<String>,
+    pub replacement: Option<String>,
+    #[serde(alias = "query")]
+    pub query: Option<String>,
+    #[serde(rename = "URL", alias = "url")]
+    pub url: Option<String>,
+    pub prompt: Option<String>,
+    pub role: Option<String>,
+}
+
+#[cfg(feature = "transcript-content")]
+impl std::fmt::Debug for AgyToolArguments {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AgyToolArguments(..)")
+    }
+}

@@ -146,3 +146,37 @@ fn exact_type_effective_name_and_terminal_status_are_required() {
         }
     }
 }
+
+#[test]
+fn requested_details_are_separate_from_typed_execution_evidence() {
+    let rows = read(b"run_command", TYPE, 3, &field(7, b"/native"));
+    let [Block::Arguments(raw), Block::WorkingDirectory(actual)] = &rows[0].blocks[..] else {
+        panic!("missing command evidence")
+    };
+    let args: AgyToolArguments = serde_json::from_str(raw)
+        .map_err(|_| ())
+        .expect("synthetic arguments");
+    assert_eq!(args.command_line.as_deref(), Some("requested"));
+    assert_eq!(args.cwd.as_deref(), Some("/argument"));
+    assert_eq!(actual, "/native");
+    let details = r#"{"Path":"secret","Target":"before","Replacement":"after","query":"query","URL":"url","Prompt":"task","Role":"role","Unknown":1}"#;
+    let args: AgyToolArguments = serde_json::from_str(details)
+        .map_err(|_| ())
+        .expect("synthetic arguments");
+    assert_eq!(args.path.as_deref(), Some("secret"));
+    assert_eq!(args.target.as_deref(), Some("before"));
+    assert_eq!(args.replacement.as_deref(), Some("after"));
+    assert_eq!(args.query.as_deref(), Some("query"));
+    assert_eq!(args.url.as_deref(), Some("url"));
+    assert_eq!(args.prompt.as_deref(), Some("task"));
+    assert_eq!(args.role.as_deref(), Some("role"));
+    assert!(args.cwd.is_none());
+    assert_eq!(format!("{args:?}"), "AgyToolArguments(..)");
+    for bad in [
+        r#"{"Cwd":false}"#,
+        r#"{"Query":"a","query":"b"}"#,
+        r#"{"Cwd":"a","Cwd":"b"}"#,
+    ] {
+        assert!(serde_json::from_str::<AgyToolArguments>(bad).is_err());
+    }
+}

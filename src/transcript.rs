@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 #[cfg(feature = "transcript-agy")]
 mod agy;
+#[cfg(all(feature = "transcript-agy", feature = "transcript-content"))]
+pub use agy::AgyToolArguments;
 #[cfg(feature = "transcript-claude")]
 mod claude;
 #[cfg(feature = "transcript-codex")]
