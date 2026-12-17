@@ -1,6 +1,6 @@
 # Compatibility
 
-Agentamer 0.3.1 uses Rust 2024 and has an MSRV of 1.95. The locked graph
+Agentamer 0.3.2 uses Rust 2024 and has an MSRV of 1.95. The locked graph
 is checked with Rust 1.95.0. Use a Tokio runtime with I/O and time enabled
 for PTY sessions and async harness operations.
 
@@ -98,3 +98,25 @@ existing lockfile run `cargo update -p agentamer --precise 0.3.1`.
   fields. Existing 0.3.0 metadata readers need no rebuild just for this
   patch. [Older 0.2 checkpoints](content-codex.md#upgrading-codex-metadata-checkpoints)
   may already contain misclassified child usage.
+
+## Upgrading from 0.3.1
+
+The 0.3 Cargo range includes 0.3.2. For an existing lockfile run
+`cargo update -p agentamer --precise 0.3.2`. Default features, normal
+dependencies and Rust 1.95 are unchanged. All additions are opt-in.
+
+- `ContentCursor`, `ContentPage`, default content records and both cursor
+  layouts are unchanged. `check-agy-cursors.sh` exchanges default agy
+  cursors with 0.3.0 in JSON and bincode.
+- `poll_agy` uses a new `AgyFollow` continuation, which a 0.3.1 reader
+  cannot read. Keep it with the same source options, like any cursor.
+  It ignores metadata-only writes to settled steps, which a widened
+  `poll` window would report as Reset. See
+  [following a live database](content-agy.md#following-a-live-database).
+- `Kind` gains `Reasoning`. It is `#[non_exhaustive]`, so matches already
+  need a wildcard arm. Only `reasoning_placeholders()` produces it, and
+  metadata readers never do. Codex and Claude cursors made with it are
+  bound to it, so a cursor from the other setting returns Reset. Cursors
+  made without it are unchanged.
+- `at_line` accepts only a line boundary of the current file. A Codex
+  cursor built this way takes its scope from the first session header.

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.2
 
 - Added `ContentReader::poll_agy` with a separate `AgyFollow` continuation.
   It rereads pending and recent agy steps and returns them again when they
@@ -8,8 +8,9 @@
   blobs. A rewritten type, status, format or payload length, a deleted step
   or a backfill returns Reset. Metadata-only writes do not. Pending steps
   are tracked within a count and `limits.bytes` budget. Older ones and
-  unknown statuses are summed, so their later change returns Reset. `agy_follow` joins
-  after a rendered step. See [following a live database](docs/content-agy.md#following-a-live-database).
+  unknown statuses are summed, so their later change returns Reset.
+  `agy_follow` joins after a rendered step. See
+  [following a live database](docs/content-agy.md#following-a-live-database).
 - Added `ContentReader::at_line` to resume JSONL content at a line boundary
   checkpointed by the application.
 - Added opt-in `ContentReader::reasoning_placeholders` and `Kind::Reasoning`.

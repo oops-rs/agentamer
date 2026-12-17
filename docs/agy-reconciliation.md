@@ -98,7 +98,7 @@ cargo test --release --locked --offline --no-default-features \
   --test agy_follow_bench -- --ignored --nocapture
 ```
 
-| Prior steps | Mode | 0.3.1 µs | Candidate µs | Bytes per append |
+| Prior steps | Mode | 0.3.1 µs | 0.3.2 µs | Bytes per append |
 | ---: | --- | ---: | ---: | ---: |
 | 500 | Rescan from the first step, 64-step pages | 1,742 | 1,774 | 2,158,457 |
 | 500 | Retained cursor, two-step window only | 130 | 132 | 12,327 |
@@ -107,8 +107,8 @@ cargo test --release --locked --offline --no-default-features \
 | 2,000 | Retained cursor, two-step window only | 129 | 132 | 12,327 |
 | 2,000 | `poll_agy` | — | 470 | 12,327 |
 
-The candidate column is the median of three runs on Apple M2 Max, macOS
-arm64, release profile. 0.3.1 is a single run of the same file at
+The 0.3.2 column is the median of three runs on Apple M5 Ultra, macOS 27.2
+arm64, Rust 1.100.1, release profile. 0.3.1 is a single run of the same file at
 16bb832 without the `poll_agy` mode. Only a rescan covered every prior
 step before. `poll_agy` reads the same blob bytes as a retained cursor:
 the two tracked steps and the new one. The remaining growth, about

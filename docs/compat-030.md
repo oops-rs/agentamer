@@ -45,7 +45,7 @@ From this checkout with Python 3.12+, a trusted archive built from the clean cur
 Cargo cache, run
 
 ```sh
-python3 scripts/check-030-compat.py target/package/agentamer-0.3.1.crate
+python3 scripts/check-030-compat.py target/package/agentamer-0.3.2.crate
 ```
 
 The temporary host resolves exact registry 0.2.0 and 0.3.0 offline, checks
