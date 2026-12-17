@@ -72,10 +72,22 @@ pub(super) fn project(
     for mut event in events {
         let mut blocks = vec![];
         if reasoning && kind == "response_item" && p["type"] == "reasoning" {
-            // Keep the position only. Summary, text and ciphertext stay private.
             event.kind = Kind::Reasoning;
             event.bytes = None;
             event.fingerprint = None;
+            #[cfg(feature = "transcript-reasoning-summaries")]
+            if _summaries && let Some(parts) = p["summary"].as_array() {
+                // Never fall back to reasoning_text or notification payloads.
+                let summary = parts
+                    .iter()
+                    .filter(|part| part["type"] == "summary_text")
+                    .filter_map(|part| part["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !summary.is_empty() {
+                    blocks.push(Block::ReasoningSummary(summary));
+                }
+            }
         }
         match event.kind {
             Kind::Message(Role::Unknown) => blocks.push(Block::Unsupported),
@@ -285,5 +297,41 @@ fn tool(raw: &Value, event: &mut Event, blocks: &mut Vec<Block>) {
             event.status = Some(Status::Success)
         }
         _ => {}
+    }
+}
+
+impl ContentRecord {
+    /// Codex result text with a leading Chunk ID envelope removed when present.
+    /// Joins output fragments with newlines. Raw blocks and exit evidence stay intact.
+    /// Only call for shell results identified by the corresponding tool call.
+    pub fn codex_shell_output(&self) -> Option<std::borrow::Cow<'_, str>> {
+        use std::borrow::Cow;
+        if self.event.runtime != Runtime::Codex || self.event.kind != Kind::ToolResult {
+            return None;
+        }
+        let mut fragments = self.blocks.iter().filter_map(|block| match block {
+            Block::Output(text) => Some(text.as_str()),
+            _ => None,
+        });
+        let mut text = Cow::Borrowed(fragments.next()?);
+        for fragment in fragments {
+            text.to_mut().push('\n');
+            text.to_mut().push_str(fragment);
+        }
+        if text.starts_with("Chunk ID:") {
+            for marker in ["\nFinal output:\n", "\nOutput:\n"] {
+                if let Some(index) = text.find(marker) {
+                    let offset = index + marker.len();
+                    match &mut text {
+                        Cow::Borrowed(s) => *s = &s[offset..],
+                        Cow::Owned(s) => {
+                            s.drain(..offset);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        Some(text)
     }
 }
