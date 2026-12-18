@@ -468,12 +468,34 @@ pub fn trust_keys(rows: &[String], trust: bool) -> Result<Vec<u8>, NoChoice> {
         }
     }
 
+    // A worktree notice can push the workspace header above BOTTOM_ROWS.
+    // Walk back only to the nearest workspace header in the same panel.
+    fn workspace<'a>(above: impl Iterator<Item = &'a str>) -> bool {
+        let mut question = false;
+        for row in above {
+            if row.starts_with("Accessing workspace:") {
+                return question;
+            }
+            if is_horizontal_rule(row)
+                || row.starts_with(SELECTED)
+                || option(row).is_some()
+                || row.starts_with("Yes,")
+                || row.starts_with("No,")
+            {
+                return false;
+            }
+            question |= row
+                .starts_with("Quick safety check: Is this a project you created or one you trust?");
+        }
+        false
+    }
+
     // Match the suffix so an old choice above newer output cannot be used.
     let mut bottom = rows
         .iter()
         .rev()
         .skip_while(|row| row.trim().is_empty())
-        .take(BOTTOM_ROWS)
+        .take(30)
         .map(|row| row.trim_matches(|c: char| c == '│' || c.is_whitespace()))
         .filter(|row| !row.is_empty())
         .peekable();
@@ -490,15 +512,16 @@ pub fn trust_keys(rows: &[String], trust: bool) -> Result<Vec<u8>, NoChoice> {
     if upper == lower {
         return Err(NoChoice::NotShown);
     }
-    match (bottom.next(), first, second) {
-        (Some("Do you trust the files in this folder?"), "1. Yes, proceed", "2. No, exit") => {
+    match (first, second) {
+        ("1. Yes, proceed", "2. No, exit")
+            if bottom.next() == Some("Do you trust the files in this folder?") =>
+        {
             Ok(vec![if trust { b'1' } else { b'2' }])
         }
         (
-            Some("Quick safety check: Is this a project you created or one you trust?"),
             "No, exit",
-            "Yes, I trust this folder",
-        ) => {
+            "Yes, I trust this folder" | "Yes, I trust this folder and its repository",
+        ) if workspace(&mut bottom) => {
             let mut keys = Vec::new();
             if trust != lower {
                 keys.extend_from_slice(if trust { b"\x1b[B" } else { b"\x1b[A" });
@@ -849,9 +872,11 @@ mod tests {
             for lower in [false, true] {
                 let top = format!("{} {first}", if lower { " " } else { "❯" });
                 let bottom = format!("{} {second}", if lower { "›" } else { " " });
-                let plain = screen(&[question, "", &top, &bottom]);
+                let header = if numbered { "" } else { "Accessing workspace:" };
+                let plain = screen(&[header, question, "", &top, &bottom]);
                 let boxed = screen(&[
                     "╭────────────╮",
+                    &format!("│ {header} │"),
                     &format!("│ {question} │"),
                     "│            │",
                     &format!("│ {top} │"),
@@ -881,11 +906,114 @@ mod tests {
         }
     }
 
+    // Synthetic rows from the 100-column Claude Code 2.1.352 layouts.
+    const PLAIN_TRUST: &str = " Accessing workspace:
+
+ /w/proj
+
+ Quick safety check: Is this a project you created or one you trust? (Like your own code, a
+ well-known open source project, or work from your team). If not, take a moment to review what's in
+ this folder first.
+
+ Claude Code'll be able to read, edit, and execute files here.
+
+ Files here can run code and change settings without asking.
+ Security guide: https://code.claude.com/docs/en/security
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ enter to confirm · esc to cancel";
+
+    const WORKTREE_TRUST: &str = " Accessing workspace:
+
+ /w/wt
+
+ Quick safety check: Is this a project you created or one you trust? (Like your own code, a
+ well-known open source project, or work from your team). If not, take a moment to review what's in
+ this folder first.
+
+ Claude Code'll be able to read, edit, and execute files here.
+
+ Files here can run code and change settings without asking.
+ Security guide: https://code.claude.com/docs/en/security
+
+ This folder is part of the repository at:
+ /w/proj
+ Saying yes trusts that whole repository, including anything added there later, and its settings
+ can run commands.
+
+ ❯ No, exit
+   Yes, I trust this folder and its repository
+
+ enter to confirm · esc to cancel";
+
+    #[test]
+    fn trust_wrapped_workspace_dialogs_with_absolute_column_moves() {
+        let narrow = " Accessing workspace:
+
+ /w/wt
+
+ Quick safety check: Is this a project you created or one you trust? (Like your
+ own code, a well-known open source project, or work from your team). If not,
+ take a moment to review what's in this folder first.
+
+ Claude Code'll be able to read, edit, and execute files here.
+
+ Files here can run code and change settings without asking.
+ Security guide: https://code.claude.com/docs/en/security
+
+ This folder is part of the repository at:
+ /w/proj
+ Saying yes trusts that whole repository, including anything added there later,
+ and its settings can run commands.
+
+ ❯ No, exit
+   Yes, I trust this folder and its repository
+
+ enter to confirm · esc to cancel";
+        for (cols, text) in [(100, PLAIN_TRUST), (100, WORKTREE_TRUST), (80, narrow)] {
+            for lower in [false, true] {
+                let selected = if lower {
+                    text.replace(" ❯ No,", "   No,")
+                        .replace("   Yes,", " ❯ Yes,")
+                } else {
+                    text.to_owned()
+                };
+                let term = Screen::new(30, cols);
+                for line in selected.lines() {
+                    assert!(line.chars().count() <= usize::from(cols), "{line}");
+                    let mut col = 1;
+                    for word in line.split(' ') {
+                        if !word.is_empty() {
+                            term.output(format!("\x1b[{col}G{word}").as_bytes());
+                        }
+                        col += word.chars().count() + 1;
+                    }
+                    term.output(b"\r\n");
+                }
+                let rows = term.rows();
+                assert_eq!(trust_keys(&rows, lower), Ok(vec![b'\r']));
+                let arrow = if lower { b'A' } else { b'B' };
+                assert_eq!(trust_keys(&rows, !lower), Ok(vec![27, b'[', arrow, b'\r']));
+                assert_eq!(
+                    permission_key(&rows, PermissionChoice::Once),
+                    Err(NoChoice::NotShown)
+                );
+            }
+        }
+    }
+
     #[test]
     fn trust_requires_the_exact_question_options_and_one_selection() {
         let q = "Quick safety check: Is this a project you created or one you trust?";
         let yes = "Yes, I trust this folder";
+        let header = "Accessing workspace:";
+        let mut distant = vec![header.to_owned()];
+        distant.extend(std::iter::repeat_n(String::new(), 27));
+        distant.extend([q.to_owned(), "❯ No, exit".into(), yes.into()]);
         for rows in [
+            distant,
             screen(BASH_DIALOG),
             screen(&[
                 "Do you want to proceed?",
@@ -902,11 +1030,25 @@ mod tests {
                 "❯ 1. Yes",
                 "2. No, exit",
             ]),
-            screen(&[q, "No, exit", yes]),
-            screen(&[q, "❯ No, exit", "❯ Yes, I trust this folder"]),
-            screen(&[q, "❯ No, exit", "Yes, I trust this folder forever"]),
-            screen(&[q, "❯ No, exit", yes, "Another choice"]),
+            screen(&[q, "❯ No, exit", yes]),
+            screen(&[header, "❯ No, exit", yes]),
+            screen(&[header, q, "────────", "❯ No, exit", yes]),
+            screen(&[header, q, header, "❯ No, exit", yes]),
             screen(&[
+                header,
+                q,
+                "Yes, trust every listed worktree",
+                "❯ No, exit",
+                yes,
+            ]),
+            screen(&[header, q, "❯ No, exit", "Yes, trust this repository"]),
+            screen(&[header, q, "❯ No, exit", "Yes, trust every listed worktree"]),
+            screen(&[header, q, "No, exit", yes]),
+            screen(&[header, q, "❯ No, exit", "❯ Yes, I trust this folder"]),
+            screen(&[header, q, "❯ No, exit", "Yes, I trust this folder forever"]),
+            screen(&[header, q, "❯ No, exit", yes, "Another choice"]),
+            screen(&[
+                header,
                 q,
                 "❯ No, exit",
                 yes,
