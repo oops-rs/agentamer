@@ -137,6 +137,6 @@ The [registry comparison](compat-030.md) requires cached 0.2.0 and 0.3.0
 archives. Run `bash scripts/check-agy-cursors.sh` to exchange default JSON
 and positional cursors with 0.3.0. This offline probe requires cached
 bincode 1.3.3 only in its disposable consumer. To test the unpacked archive
-instead of the checkout pass `target/package/agentamer-0.4.0` as its argument.
+instead of the checkout pass `target/package/agentamer-0.4.1` as its argument.
 Use only synthetic bytes. See [agy reconciliation](agy-reconciliation.md)
 for the mutation controls. Installed-agent probes remain separate.

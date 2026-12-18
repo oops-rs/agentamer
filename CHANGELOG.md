@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.1
+
+- Added `terminal::prompt::trust_keys` to encode a person's explicit trust
+  or exit choice on Claude Code's numbered and wrapped workspace dialogs.
+  The worktree option trusts the whole repository. The function returns
+  keystrokes without sending them. `permission_key` is unchanged.
+- Claude `expect_session` now skips leading rows until a valid main-session
+  ID confirms the source. A conflicting ID returns `SessionMismatch`.
+  Pinned reverse reads and seeks can use one extra byte budget to check
+  the prefix. See [session scope](docs/content-claude.md#session-scope).
+- Codex freeform `apply_patch` calls expose ordered file paths in
+  `Block::Diff`. The full input remains in `Block::Arguments`.
+- Live agy follows can reuse more SQLite pages during WAL rebuilds,
+  reducing repeated reads at the cost of a temporary cache increase.
+  [Rebuild limits](docs/agy-follow-live.md#checkpoint-rebuilds).
+
 ## 0.4.0
 
 - Codex `expect_session` now scopes headerless **metadata and content**
