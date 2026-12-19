@@ -817,3 +817,43 @@ fn host_cas_and_snapshot_boundaries() {
     t.reset();
     assert_ne!(before.target().scope, t.scope());
 }
+
+#[test]
+fn host_must_revalidate_frozen_selection_even_without_a_receipt_change() {
+    let mut index = HandoffIndex::new(S);
+    index.apply(item(1, "allowed before revocation"), Mapping::Original);
+    let frozen = plan(&index);
+    let mut receipt = Receipt::new(T);
+    let expected = receipt.fence();
+    // Host-side illustrative dispatch guard. In production the source
+    // and policy snapshot check must share the host's dispatch lease.
+    let allowed = |fresh: &Selection| {
+        fresh.target() == frozen.target()
+            && fresh.selected() == frozen.selected()
+            && fresh.encoded() == frozen.encoded()
+    };
+    let current = |t: &HandoffIndex| {
+        t.plan(
+            T,
+            receipt.coverage(),
+            Channel::Native,
+            "now",
+            Budget::default(),
+            &(),
+        )
+    };
+    assert!(allowed(&plan(&index)));
+    assert!(!allowed(&current(&index).expect("denied")));
+    assert_eq!(receipt.fence(), expected);
+    let mut corrected = item(1, "edited");
+    let Item::V1 { slot, .. } = &mut corrected;
+    slot.key.revision += 1;
+    index.apply(corrected, Mapping::Original);
+    assert!(!allowed(&plan(&index)));
+    index.apply(item(2, "unknown"), Mapping::Unknown);
+    assert!(matches!(current(&index), Err(PlanError::Quarantined)));
+    index.reset();
+    assert!(matches!(current(&index), Err(PlanError::Stale)));
+    // The receipt by itself has no visibility into a host revocation.
+    assert!(receipt.begin(expected, 1, &frozen).is_ok());
+}

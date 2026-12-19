@@ -1,5 +1,9 @@
 # Portable transcript core candidate
 
+See [H4.1 review and measurements](h41/README.md) for the current selection API,
+receipt storage incompatibility, independent review and updated gates.
+The H4 results below describe the earlier draft.
+
 This is the opt-in H1–H4 design for review. The package version stays at 0.4.1.
 Enable `portable-transcript` for the pure types and planner. Add one or more
 `transcript-{codex,claude,agy}` features for the native ContentRecord adapter.
@@ -111,7 +115,7 @@ is registered. Do not log serialized plans, private records or host receipts.
   provider guarantee. The host must keep past operations and rotate epochs
   on reset. Retention and eviction policy are outside this library.
 
-## H4 acceptance evidence
+## Historical H4 acceptance evidence
 
 [Raw samples](samples.csv) and [summary](results.md) were generated from
 30625beeb4b1be8045c80ab74058ad8fae24ac6c on macOS 27.2 arm64, Rust/Cargo
