@@ -44,7 +44,9 @@ const S: Scope = Scope {
 struct AllowFixture;
 #[cfg(feature = "candidate")]
 impl Policy for AllowFixture {
-    fn allow_inline(&self, _: Target) -> bool { true }
+    fn allow_inline(&self, _: Target) -> bool {
+        true
+    }
     fn approve(&self, _: Target, _: &Item) -> bool {
         true
     }

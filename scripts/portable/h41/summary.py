@@ -1,6 +1,7 @@
 """Report warm samples per phase, keeping initial operations in raw CSV."""
 import csv
 import math
+import os
 import sys
 from collections import defaultdict
 
@@ -8,7 +9,7 @@ cells = defaultdict(list)
 for row in csv.DictReader(open(sys.argv[1])):
     cells[row["turns"], row["case"], row["channel"], row["mode"]].append(row)
 
-assert len(cells) == 92
+assert len(cells) == (84 if os.getenv("COMPARE_H5") == "1" else 92)
 print("| Turns | Case | Format | Path | Update ms p50/p95 | Plan ms p50/p95 | CPU ms | Calls | Alloc MB | Retained KB | Live MB | Peak MB | Read B | Wire B | Items |")
 print("|---:|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
 for (n, case, channel, mode), rows in sorted(cells.items(), key=lambda k: (int(k[0][0]), *k[0][1:])):

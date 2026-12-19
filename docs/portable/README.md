@@ -1,16 +1,45 @@
-# Portable transcript core candidate
+# Portable transcript · 0.5.0
 
-See [H4.1 review and measurements](h41/README.md) for the current selection API,
-receipt storage incompatibility, independent review and updated gates.
-The H4 results below describe the earlier draft.
+[Release checks and migration evidence](h51/README.md) · [Earlier H4.1 measurements](h41/README.md)
 
-This is the opt-in H1–H4 design for review. The package version stays at 0.4.1.
 Enable `portable-transcript` for the pure types and planner. Add one or more
 `transcript-{codex,claude,agy}` features for the native ContentRecord adapter.
 The core depends on serde and serde_json. It needs no runtime, process, database,
 credentials, hooks, network, model or terminal. Nothing sends the plan.
 
-## Two distinct boundaries
+## Capability matrix
+
+The [H5 loopback experiment](h5/README.md) used installed clients, synthetic
+stores and scripted replies. All six directions preserved the expected order
+in outgoing primary requests. No claim about model attention or TUI parity.
+
+| Destination | Existing session | Transfer of missing items | Visibility and consent |
+| --- | --- | --- | --- |
+| Codex app-server | Resume the verified thread | Native user/assistant quotes through `thread/inject_items`, then separate real input | Outgoing request continuity accepted. Imported bubbles absent in `thread/read`. Never use a developer instruction channel. |
+| Claude Code print mode | Resume the verified session | Inline on the next ordinary prompt | Combined input persisted in JSONL. No separate history import established. |
+| agy ACP | Require resume of the verified session | Inline on the next ordinary prompt | SQLite retains input. ACP replay is separate. An auxiliary POST may also carry history. |
+| Other ACP or terminal | Verify load and ownership per implementation | Defer unless an explicitly safe channel exists | No general import or takeover promise. No simulated keys. |
+
+Prefer native resume for a continuous target. Skip transfers when existing
+coverage suffices. The host must explicitly consent to every destination,
+including retention and possible auxiliary processing. Inline additionally
+requires `Policy::allow_inline(target)` even with zero selected items.
+Keep it false when exposure is unknown. Missing consent yields
+`NeedsUserInput`. Never silently fall back to another channel. The feature
+does not manage cloud sessions or change harness configuration.
+
+## Minimal host path
+
+1. Bind one authorized view to `HandoffIndex::new(scope)`. Use `apply` for
+   verified items or `observe` for canonical records after application filtering.
+2. Call `select` with the target, its receipt coverage, channel, verbatim
+   prompt, budget and immutable policy. Drop the omission iterator when
+   unnecessary. The convenience `plan` collects it eagerly using the same code.
+3. Hand the selection to `Receipt::begin`. Persist and fence before dispatch.
+   Apply observations via `advance`. Treat interrupted output as partial,
+   never as permission to run a command or resume work.
+
+## Authorization and ownership
 
 1. The host authorizes access and assigns opaque aliases. Bind a source alias
    to the runtime, account, native session, decoding options and physical
@@ -47,7 +76,10 @@ credentials, hooks, network, model or terminal. Nothing sends the plan.
 
 ## Pull and plan
 
-Feed ordered pages through HandoffIndex::observe or apply. Use the host send
+Feed ordered pages through HandoffIndex::observe or apply. The reader
+adapter excludes Codex notification copies. Applications must still separate
+delivery envelopes, injected context, hooks and automatic continuation before
+mapping. Plain user-role text alone cannot prove human origin. Use the host send
 manifest to mark exact imported copies. For an inline echo, keep the verified
 original prompt separately and ignore its combined echo. Do not strip a
 prefix based on text alone. Mirror requires a known original and equal slot
@@ -90,6 +122,26 @@ the current target and policy and rebudget any retrieval. No retrieval service
 is registered. Do not log serialized plans, private records or host receipts.
 
 ## Crash and concurrency contract
+
+Persist authenticated named-field JSON with receipt schema V1 and a
+host-validated outer storage version. Reject all earlier drafts in every
+encoding. A positional decoder cannot rely on field names or enum indices.
+Reconcile unresolved operations before rebuilding. Never default a damaged
+receipt to empty. The schema tag checks format only.
+
+| Observation | Action |
+| --- | --- |
+| Prefix of native items acknowledged | Keep exact positive coverage. Wait for remaining evidence. |
+| Acknowledged history gap | Archive and reconcile placement. Block continuation. |
+| History or turn ACK missing | Mark Lost once. Reconcile against the immutable attempt. Stay paused across restarts. |
+| Confirmed non-consumption | Record the applicable refusal, revalidate and replan with a fresh fence and new attempt identity. |
+| Accepted, outcome unknown | Keep Running. No timeout retry. |
+| Completed, failed or interrupted | Finish once. Preserve outcome. Another authorized turn needs a distinct operation. |
+
+Ordering applies inside one payload. An earlier budget omission becoming
+eligible later requires a host placement decision on append-only targets.
+Never backfill silently. An old selection remains a private snapshot and
+cannot check a later policy change, source edit or target replacement.
 
 * Use one durable receipt per exact target. Compare and swap the expected
   Fence plus a host-wide logical operation reservation across targets. Persist

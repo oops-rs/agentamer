@@ -1,0 +1,16 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -40 +40 @@
+-agentamer = { version = "0.4.1", default-features = false }
++agentamer = { path = "../agentamer-0.5.0", version = "=0.5.0", default-features = false }
+--- a/crates/senate-machine/Cargo.toml
++++ b/crates/senate-machine/Cargo.toml
+@@ -47,0 +48 @@
++    "portable-transcript",
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -27,3 +27 @@
+-version = "0.4.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "6e88ca20f3347f9237371047bbe1aa0e86f96aa5e2b1d2e805f339a22f805e37"
++version = "0.5.0"
