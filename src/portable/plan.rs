@@ -111,6 +111,12 @@ pub enum PlanError {
 /// secret-free for this destination. A display decision is insufficient.
 pub trait Policy {
     fn approve(&self, target: Target, item: &Item) -> bool;
+    /// Opt in per destination to persisting quotes alongside the prompt
+    /// and possible reuse in auxiliary requests. Denied even for an empty
+    /// selection so a later delta cannot silently change the exposure.
+    fn allow_inline(&self, _target: Target) -> bool {
+        false
+    }
     /// Deterministic whole-wire estimate. None charges one token per byte.
     fn tokens(&self, _encoded: &str) -> Option<usize> {
         None
@@ -322,7 +328,8 @@ impl HandoffIndex {
         policy: &'a impl Policy,
     ) -> Result<(Selection, impl Iterator<Item = Omission> + 'a), PlanError> {
         if channel == Channel::Unavailable
-            || (channel == Channel::Inline && prompt.trim_start().starts_with('/'))
+            || (channel == Channel::Inline
+                && (!policy.allow_inline(target) || prompt.trim_start().starts_with('/')))
         {
             return Err(PlanError::NeedsUserInput);
         }

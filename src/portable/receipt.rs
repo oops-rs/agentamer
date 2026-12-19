@@ -63,7 +63,9 @@ pub enum Evidence<'a> {
 /// One authenticated host record per exact native target. Archive old
 /// generations. The host also fences logical turn IDs across all targets.
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Receipt {
+    schema: ReceiptSchema,
     fence: Fence,
     coverage: Coverage,
     stage: Stage,
@@ -74,9 +76,14 @@ pub struct Receipt {
     pending: Vec<Key>,
     finished: BTreeMap<Id, Outcome>,
 }
+#[derive(Serialize, Deserialize)]
+enum ReceiptSchema {
+    V1,
+}
 impl Receipt {
     pub fn new(target: Target) -> Self {
         Self {
+            schema: ReceiptSchema::V1,
             fence: Fence {
                 target,
                 sequence: 0,

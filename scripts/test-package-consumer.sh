@@ -18,7 +18,7 @@ lib="$tmp/agentamer-$ver"
 mkdir -p "$tmp/consumer/src" "$tmp/consumer/tests"
 cd "$tmp/consumer"
 cp "$lib/Cargo.lock" .
-cp "$lib/tests/"{standalone.rs,agy_command.rs,agy_reconcile.rs,codex_scope.rs,claude_branch.rs} tests/
+cp "$lib/tests/"{portable.rs,standalone.rs,agy_command.rs,agy_reconcile.rs,codex_scope.rs,claude_branch.rs} tests/
 cp "$lib/tests/"{rc_agy.rs,rc_jsonl.rs,rc_evidence.rs,content_jsonl.rs,content_agy.rs,content_resume.rs,agy_follow.rs,acp_host.rs,acp_lifecycle.rs,acp_observer.rs,acp_scripted.rs,codex_transcript.rs,claude_transcript.rs,agy_transcript.rs,agy_schema.sql} tests/
 mkdir -p examples
 cp "$lib/examples/"{acp_session.rs,content_pages.rs} examples/
@@ -36,6 +36,7 @@ default = ["runtime"]
 process = ["agentamer/process"]
 acp = ["agentamer/acp", "dep:tokio"]
 acp-test-support = ["acp", "agentamer/acp-test-support", "dep:anyhow"]
+portable-transcript = ["transcript-content", "agentamer/portable-transcript"]
 transcript-content = ["agentamer/transcript-content"]
 transcript-codex = ["agentamer/transcript-codex"]
 transcript-claude = ["agentamer/transcript-claude"]
@@ -166,6 +167,8 @@ cargo test --locked --no-default-features
 cargo test --locked --no-default-features --features transcript-codex --test codex_transcript
 cargo test --locked --no-default-features --features transcript-claude --test claude_transcript
 cargo test --locked --no-default-features --features transcript-agy --test agy_transcript
+cargo test --locked --no-default-features --features portable-transcript --test portable
+cargo test --locked --no-default-features --features portable-transcript,readers --test portable
 for combination in readers acp,readers runtime,acp,readers; do
     cargo test --locked --no-default-features --features "$combination" --tests
 done

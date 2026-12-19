@@ -14,6 +14,9 @@ const S: Scope = Scope {
 };
 struct Fixture;
 impl agentamer::portable::Policy for Fixture {
+    fn allow_inline(&self, _: Target) -> bool {
+        true
+    }
     fn approve(&self, _: Target, item: &Item) -> bool {
         let Body::Visible(role, text) = item.body() else {
             return false;

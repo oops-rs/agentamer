@@ -13,12 +13,12 @@ Add Agentamer to `Cargo.toml`. Rust 1.95 or later is required.
 
 ```toml
 [dependencies]
-agentamer = "0.4.1"
+agentamer = "0.5.0"
 tokio = { version = "1", features = ["rt", "macros", "time", "io-util", "net"] }
 ```
 
 For synchronous process inspection alone, use
-`agentamer = { version = "0.4.1", default-features = false, features = ["process"] }`.
+`agentamer = { version = "0.5.0", default-features = false, features = ["process"] }`.
 Agentamer does not install agent executables.
 
 ## 3. Quick Start
@@ -71,6 +71,7 @@ by all dependents.
 | `transcript-claude` | Synchronous Claude Code JSONL |
 | `transcript-agy` | Read-only SQLite and bounded Protobuf |
 | `transcript-content` | Explicit content pages and joint metadata/content scans with any one reader |
+| `portable-transcript` | [Host-authorized history, selection and delivery receipts](docs/portable/README.md). No runtime or reader enabled implicitly |
 | `transcript-reasoning-summaries` (0.4.0) | Enables content and the explicit provider summary option for supported readers |
 | `test-support` | `runtime` plus launch inspection and a test writer |
 

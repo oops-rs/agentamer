@@ -220,12 +220,9 @@ impl HandoffIndex {
                 Change::Ignored
             }
         };
-        if e.sidechain
-            || !matches!(
-                record.origin,
-                ContentOrigin::Native | ContentOrigin::CodexNotification
-            )
-        {
+        // A notification can repeat a response at another position. Only
+        // canonical records are eligible, even with a permissive policy.
+        if e.sidechain || record.origin != ContentOrigin::Native {
             return excluded(self);
         }
         #[cfg(feature = "transcript-agy")]

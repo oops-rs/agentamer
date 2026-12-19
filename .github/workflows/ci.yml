@@ -39,7 +39,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - name: Check and lint every feature slice
         run: |
-          for feature in none process pty terminal codex claude agy acp acp-test-support transcript-content transcript-codex transcript-claude transcript-agy runtime default all; do
+          for feature in none process pty terminal codex claude agy acp acp-test-support portable-transcript transcript-content transcript-codex transcript-claude transcript-agy runtime default all; do
             case "$feature" in
               none) flags=(--no-default-features) ;;
               default) flags=() ;;

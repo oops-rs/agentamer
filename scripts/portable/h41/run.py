@@ -12,7 +12,9 @@ HERE = P(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from run import fixture, run
 
-BASE = "e31246f439daee28eb882a1a04797d6ab6e593ec"
+MATCHED = os.getenv("COMPARE_H5") == "1"
+BASE = ("8680de7943d2aa7037136ada4338e03251edffd2" if MATCHED
+        else "e31246f439daee28eb882a1a04797d6ab6e593ec")
 
 
 def build(tmp, name, revision):
@@ -22,7 +24,11 @@ def build(tmp, name, revision):
     run("tar", "-xf", tmp / "source.tar", "-C", root)
     app = root / "probe"
     (app / "src").mkdir(parents=True)
-    shutil.copy(HERE / "bench.rs", app / "src/main.rs")
+    bench = (HERE / "bench.rs").read_text()
+    if "fn allow_inline" in (root / "src/portable/plan.rs").read_text():
+        bench = bench.replace("impl Policy for AllowFixture {",
+                              "impl Policy for AllowFixture { fn allow_inline(&self, _:Target)->bool{true}")
+    (app / "src/main.rs").write_text(bench)
     shutil.copy(root / "Cargo.lock", app)
     (app / "Cargo.toml").write_text(f'''[workspace]
 [package]
@@ -35,7 +41,7 @@ new=[]
 agentamer={{path="..",default-features=false,features=["portable-transcript","transcript-codex"]}}
 libc="0.2"
 ''')
-    flags = [] if name == "baseline" else ["--features", "new"]
+    flags = [] if name == "baseline" and not MATCHED else ["--features", "new"]
     run("cargo", "build", "--offline", "--release", *flags, cwd=app)
     return tmp / "target/release" / ("probe-" + name)
 
@@ -60,15 +66,16 @@ def main(out, revision):
                 expected = {}
                 counts = {}
                 modes = ["base", "lazy"]
-                if n == 100000 and case in ("empty", "populated"):
+                if not MATCHED and n == 100000 and case in ("empty", "populated"):
                     modes += ["stream", "eager"]
                 for k in range(4):
                     for mode in (modes if k%2==0 else modes[::-1]):
-                        cmd = [base if mode=="base" else new, path, str(n), case, mode]
+                        cmd = [base if mode=="base" else new, path, str(n), case, "lazy" if MATCHED else mode]
                         lines = subprocess.check_output(cmd, text=True).splitlines()
                         assert len(lines)==12
                         for line in lines:
                             row = line.split(",")
+                            row[2] = mode
                             key = tuple(row[3:5])
                             digest = row[12:15]+[row[16]]
                             assert expected.setdefault(key, digest)==digest, (key, digest)

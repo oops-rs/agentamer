@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0 (candidate)
+
+- Added opt-in `portable-transcript` for versioned host-authorized items,
+  bounded history selection and per-target delivery receipts. Existing
+  runtime and reader defaults are unchanged.
+- Inline context requires explicit acceptance of retention and possible
+  auxiliary requests. Delivery, access checks, queue ownership, storage
+  and reconciliation remain with the host. See [integration](docs/portable/README.md).
+
 ## 0.4.1
 
 - Added `terminal::prompt::trust_keys` to encode a person's explicit trust

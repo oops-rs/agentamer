@@ -136,6 +136,9 @@ const T: Target = Target {
 };
 struct Approved;
 impl Policy for Approved {
+    fn allow_inline(&self, _: Target) -> bool {
+        true
+    }
     fn approve(&self, _: Target, item: &Item) -> bool {
         !matches!(item.body(),Body::Visible(_,s) if s.contains("SECRET"))
     }
@@ -242,16 +245,19 @@ fn final_wire_budget_and_private_omissions() {
                 assert_eq!(v["prompt"], prompt)
             }
         }
-        let denied = t
-            .plan(
-                T,
-                &Coverage::empty(T),
-                channel,
-                prompt,
-                Budget::default(),
-                &(),
-            )
-            .expect("deny");
+        let denied = t.plan(
+            T,
+            &Coverage::empty(T),
+            channel,
+            prompt,
+            Budget::default(),
+            &(),
+        );
+        if channel == Channel::Inline {
+            assert!(matches!(denied, Err(PlanError::NeedsUserInput)));
+            continue;
+        }
+        let denied = denied.expect("deny");
         assert!(denied.selected().is_empty() && denied.omitted().is_empty());
     }
     assert!(matches!(
@@ -425,6 +431,9 @@ fn negative_controls_and_estimator() {
     assert_eq!(plan(&t).selected(), &[Key { id: 1, revision: 1 }]);
     struct Estimate;
     impl Policy for Estimate {
+        fn allow_inline(&self, _: Target) -> bool {
+            true
+        }
         fn approve(&self, _: Target, _: &Item) -> bool {
             true
         }
@@ -513,6 +522,12 @@ fn native_exclusions_survive_permissive_text_policy() {
         .pop()
         .expect("record");
     let mut t = HandoffIndex::new(S);
+    record.origin = ContentOrigin::CodexNotification;
+    assert_eq!(
+        t.observe(item(1, "").slot(), 1, 1, &record, Mapping::Original),
+        Change::Ignored
+    );
+    record.origin = ContentOrigin::Native;
     for role in [Role::Unknown, Role::Injected, Role::System, Role::Summary] {
         record.event.kind = Kind::Message(role);
         assert_eq!(
@@ -856,4 +871,56 @@ fn host_must_revalidate_frozen_selection_even_without_a_receipt_change() {
     assert!(matches!(current(&index), Err(PlanError::Stale)));
     // The receipt by itself has no visibility into a host revocation.
     assert!(receipt.begin(expected, 1, &frozen).is_ok());
+}
+
+#[test]
+fn approval_alone_cannot_enable_inline_or_restore_draft_receipts() {
+    struct Display;
+    impl Policy for Display {
+        fn approve(&self, _: Target, _: &Item) -> bool {
+            true
+        }
+    }
+    let mut t = HandoffIndex::new(S);
+    t.apply(item(1, "approved"), Mapping::Original);
+    let r = Receipt::new(T);
+    assert!(matches!(
+        t.plan(
+            T,
+            r.coverage(),
+            Channel::Inline,
+            "next",
+            Budget::default(),
+            &Display
+        ),
+        Err(PlanError::NeedsUserInput)
+    ));
+    let mut value = serde_json::to_value(&r).unwrap();
+    value.as_object_mut().unwrap().remove("schema");
+    assert!(serde_json::from_value::<Receipt>(value).is_err());
+}
+
+#[test]
+fn retry_requires_refusal_and_a_fresh_attempt_fence() {
+    let mut t = HandoffIndex::new(S);
+    t.apply(item(1, "approved"), Mapping::Original);
+    let mut r = Receipt::new(T);
+    let first = r.begin(r.fence(), 7, &plan(&t)).unwrap();
+    r.advance(first, Evidence::Lost).unwrap();
+    assert_eq!(r.begin(r.fence(), 7, &plan(&t)), Err(Conflict::Busy));
+    r.advance(r.fence(), Evidence::HistoryRefused).unwrap();
+    assert_eq!(r.begin(r.fence(), 7, &plan(&t)), Err(Conflict::Stale));
+    let fresh = t
+        .plan(
+            T,
+            r.coverage(),
+            Channel::Native,
+            "now",
+            Budget::default(),
+            &Approved,
+        )
+        .unwrap();
+    r.begin(r.fence(), 7, &fresh).unwrap();
+    assert_eq!(r.advance(first, Evidence::Injected), Err(Conflict::Stale));
+    assert_eq!(r.stage(), Stage::HistoryPending);
 }
