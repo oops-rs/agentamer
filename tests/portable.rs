@@ -120,3 +120,141 @@ fn reader_pagination_and_unknown_mapping() {
         );
     }
 }
+
+const T: Target = Target {
+    scope: S,
+    instance: 2,
+    generation: 1,
+};
+struct Approved;
+impl Policy for Approved {
+    fn approve(&self, _: Target, item: &Item) -> bool {
+        !matches!(item.body(),Body::Visible(_,s) if s.contains("SECRET"))
+    }
+}
+fn plan(t: &HandoffIndex) -> Plan {
+    t.plan(
+        T,
+        &Coverage::empty(T),
+        Channel::Native,
+        "now",
+        Budget::default(),
+        &Approved,
+    )
+    .expect("plan")
+}
+
+#[test]
+fn authorized_local_tool_revisions_are_not_model_input() {
+    let mut t = HandoffIndex::new(S);
+    t.apply(item(1, "check files"), Mapping::Original);
+    let before = plan(&t);
+    // Synthetic UI-independent consumer folds by stable slot, separately
+    // from the handoff projection. No storage or rendering is required.
+    let mut local = std::collections::BTreeMap::new();
+    for revision in [1, 2] {
+        let mut result = item(2, "");
+        let Item::V1 { slot, body, .. } = &mut result;
+        slot.key.revision = revision;
+        slot.turn = 1;
+        *body = Body::Tool {
+            call: 45,
+            result: true,
+            details: vec![
+                Detail::Output(format!("local-output-{revision}")),
+                Detail::Diff {
+                    path: Some("local-file".into()),
+                    before: None,
+                    after: Some(format!("edit-{revision}")),
+                    patch: None,
+                },
+            ],
+        };
+        let prior = local.insert(slot.key.id, result.clone());
+        if let Some(old) = prior {
+            assert_eq!(old.slot().key.revision, 1);
+            assert!(old.body() != result.body());
+        }
+        assert_eq!(
+            t.apply(result, Mapping::Original),
+            if revision == 1 {
+                Change::Inserted
+            } else {
+                Change::Revised
+            }
+        );
+        let after = plan(&t);
+        assert_eq!(after.encoded(), before.encoded());
+        assert!(after.omitted().is_empty());
+    }
+    assert_eq!(local.len(), 1);
+    assert_eq!(local[&2].slot().key.revision, 2);
+}
+
+#[test]
+fn final_wire_budget_and_private_omissions() {
+    let mut t = HandoffIndex::new(S);
+    for (id, s) in [
+        (1, "你好🇨🇳\n\"@/run"),
+        (2, "SECRET"),
+        (3, "ok"),
+        (4, &"中".repeat(50000)[..]),
+    ] {
+        t.apply(item(id, s), Mapping::Original);
+    }
+    let prompt = " \n原样 👩‍💻\\\" \n";
+    for channel in [Channel::Inline, Channel::Native] {
+        let f = |budget| t.plan(T, &Coverage::empty(T), channel, prompt, budget, &Approved);
+        let full = f(Budget::default()).expect("full");
+        assert_eq!(full.selected().len(), 2);
+        assert_eq!(full.omitted().len(), 1);
+        let r = full.omitted()[0];
+        assert_eq!(r.key.id, 4);
+        assert!(t.resolve(r, T, &()).is_none());
+        assert!(
+            t.resolve(r, Target { generation: 2, ..T }, &Approved)
+                .is_none()
+        );
+        assert_eq!(t.resolve(r, T, &Approved).expect("reauth").len(), 150000);
+        for limit in 0..=full.bytes() + 20 {
+            let budget = Budget {
+                bytes: limit,
+                tokens: limit,
+                extra_bytes: 2,
+                extra_tokens: 5,
+            };
+            let Ok(p) = f(budget) else { continue };
+            assert_eq!(p.bytes(), p.encoded().len() + 2);
+            assert_eq!(p.tokens(), p.encoded().len() + 5);
+            assert!(p.bytes() <= limit && p.tokens() <= limit);
+            assert!(!p.encoded().contains("SECRET") && !p.encoded().contains("/run"));
+            let v: serde_json::Value = serde_json::from_str(p.encoded()).expect("wire");
+            assert!(v["prompt"].as_str().expect("text").ends_with(prompt));
+            if channel == Channel::Native {
+                assert_eq!(v["prompt"], prompt)
+            }
+        }
+        let denied = t
+            .plan(
+                T,
+                &Coverage::empty(T),
+                channel,
+                prompt,
+                Budget::default(),
+                &(),
+            )
+            .expect("deny");
+        assert!(denied.selected().is_empty() && denied.omitted().is_empty());
+    }
+    assert!(matches!(
+        t.plan(
+            T,
+            &Coverage::empty(T),
+            Channel::Unavailable,
+            "now",
+            Budget::default(),
+            &Approved
+        ),
+        Err(PlanError::NeedsUserInput)
+    ));
+}
