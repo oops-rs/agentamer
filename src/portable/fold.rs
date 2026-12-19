@@ -29,6 +29,7 @@ pub struct HandoffIndex {
     by_order: BTreeMap<u64, Item>,
     ids: BTreeMap<Id, u64>,
     origins: BTreeMap<Origin, Option<Id>>,
+    generations: BTreeMap<Id, u64>,
 }
 
 impl HandoffIndex {
@@ -39,6 +40,7 @@ impl HandoffIndex {
             by_order: BTreeMap::new(),
             ids: BTreeMap::new(),
             origins: BTreeMap::new(),
+            generations: BTreeMap::new(),
         }
     }
     pub fn scope(&self) -> Scope {
@@ -85,6 +87,14 @@ impl HandoffIndex {
         }
         let id = slot.key.id;
         let origin = item.origin();
+        if *self
+            .generations
+            .entry(origin.source)
+            .or_insert(origin.generation)
+            != origin.generation
+        {
+            return self.quarantine();
+        }
         if mapping == Mapping::Imported {
             return if self.origins.entry(origin).or_insert(None).is_some() {
                 self.quarantine()

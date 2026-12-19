@@ -408,3 +408,127 @@ fn hundred_round_trips_each() {
         assert_eq!(executions.len(), 100 * route.len());
     }
 }
+
+#[test]
+fn negative_controls_and_estimator() {
+    let mut t = HandoffIndex::new(S);
+    t.apply(item(1, "small"), Mapping::Original);
+    t.apply(item(2, &"大".repeat(8000)), Mapping::Original);
+    assert_eq!(plan(&t).selected(), &[Key { id: 1, revision: 1 }]);
+    struct Estimate;
+    impl Policy for Estimate {
+        fn approve(&self, _: Target, _: &Item) -> bool {
+            true
+        }
+        fn tokens(&self, s: &str) -> Option<usize> {
+            Some(s.len().div_ceil(3))
+        }
+    }
+    let p = t
+        .plan(
+            T,
+            &Coverage::empty(T),
+            Channel::Native,
+            "raw",
+            Budget::default(),
+            &Estimate,
+        )
+        .expect("estimate");
+    assert_eq!(p.selected().len(), 2);
+    assert_eq!(p.tokens(), p.bytes().div_ceil(3));
+    for budget in [
+        Budget {
+            extra_tokens: usize::MAX,
+            ..Default::default()
+        },
+        Budget {
+            bytes: 1,
+            ..Default::default()
+        },
+    ] {
+        assert!(matches!(
+            t.plan(
+                T,
+                &Coverage::empty(T),
+                Channel::Native,
+                "raw",
+                budget,
+                &Estimate
+            ),
+            Err(PlanError::PromptTooLarge)
+        ));
+    }
+    let mut r = Receipt::new(T);
+    r.confirm_native(
+        r.fence(),
+        &[Key {
+            id: 11,
+            revision: 1,
+        }],
+    )
+    .expect("confirm");
+    assert_eq!(r.begin(r.fence(), 5, &p), Err(Conflict::Stale));
+    let mut replacement = item(3, "replaced");
+    let Item::V1 { origin, .. } = &mut replacement;
+    origin.generation += 1;
+    assert_eq!(t.apply(replacement, Mapping::Original), Change::Quarantined);
+    assert!(matches!(
+        t.plan(
+            T,
+            &Coverage::empty(T),
+            Channel::Inline,
+            "raw",
+            Budget::default(),
+            &Estimate
+        ),
+        Err(PlanError::Quarantined)
+    ));
+}
+
+#[cfg(feature = "transcript-codex")]
+#[test]
+fn native_exclusions_survive_permissive_text_policy() {
+    use agentamer::transcript::*;
+    use std::io::Write;
+    let mut f = tempfile::NamedTempFile::new().expect("file");
+    writeln!(
+        f,
+        r#"{{"type":"response_item","payload":{{"type":"message","role":"user","content":"xyz"}}}}"#
+    )
+    .expect("write");
+    let reader = Transcript::open(Source::codex(f.path())).expect("open");
+    let mut record = reader
+        .content()
+        .latest(Limits::default())
+        .expect("read")
+        .records
+        .pop()
+        .expect("record");
+    let mut t = HandoffIndex::new(S);
+    for role in [Role::Unknown, Role::Injected, Role::System, Role::Summary] {
+        record.event.kind = Kind::Message(role);
+        assert_eq!(
+            t.observe(item(1, "").slot(), 1, 1, &record, Mapping::Original),
+            Change::Ignored
+        );
+    }
+    record.event.kind = Kind::Message(Role::Assistant);
+    for block in [
+        Block::ReasoningSummary("thinking".into()),
+        Block::Query("unverified".into()),
+        Block::Arguments("tool".into()),
+        Block::Attachment {
+            reference: "file".into(),
+            media_type: None,
+        },
+        Block::Unsupported,
+    ] {
+        record.blocks = vec![Block::Text("visible".into()), block];
+        assert_eq!(
+            t.observe(item(1, "").slot(), 1, 1, &record, Mapping::Original),
+            Change::Ignored
+        );
+    }
+    assert!(plan(&t).selected().is_empty());
+    assert!(plan(&t).omitted().is_empty());
+}

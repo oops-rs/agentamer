@@ -15,6 +15,7 @@ pub struct Target {
 pub struct Coverage {
     pub(crate) target: Target,
     pub(crate) keys: BTreeSet<Key>,
+    pub(crate) sequence: u64,
 }
 
 impl Coverage {
@@ -22,6 +23,7 @@ impl Coverage {
         Self {
             target,
             keys: BTreeSet::new(),
+            sequence: 0,
         }
     }
     pub fn target(&self) -> Target {
@@ -97,6 +99,7 @@ pub struct Plan {
     pub(crate) target: Target,
     pub(crate) channel: Channel,
     pub(crate) selected: Vec<Key>,
+    pub(crate) sequence: u64,
     omitted: Vec<Omission>,
     encoded: String,
     tokens: usize,
@@ -297,11 +300,13 @@ impl HandoffIndex {
             .flatten()
             .chain((0..candidates.len()).rev())
         {
-            if remaining == 0 {
+            // Even an empty user quote with single-digit IDs exceeds
+            // 100 bytes. Avoid serializing every older item into a tiny gap.
+            if remaining < 100 {
                 break;
             }
             let (item, role, text) = candidates[i];
-            if text.len() > remaining {
+            if text.len() > remaining - 100 {
                 continue;
             }
             let slot = item.slot();
@@ -309,9 +314,24 @@ impl HandoffIndex {
                 continue;
             }
             let part = quote(item, role, text, channel)?;
+            // A single high-priority item must not starve all smaller
+            // candidates when the token ceiling is tighter than the byte cap.
+            if (priority.contains(&Some(i)) || part.len() > 512)
+                && fits(&render(
+                    channel,
+                    prompt,
+                    &[(slot.order, slot.key, part.clone())],
+                )?)
+                .is_none()
+            {
+                continue;
+            }
             if part.len() <= remaining {
                 remaining -= part.len();
                 parts.push((slot.order, slot.key, part));
+            } else if !priority.contains(&Some(i)) {
+                // Stop filling once the recency suffix hits its byte bound.
+                break;
             }
         }
         // Final encoded cost includes JSON escaping, role labels and the
@@ -342,6 +362,7 @@ impl HandoffIndex {
             target,
             channel,
             selected,
+            sequence: coverage.sequence,
             omitted,
             encoded: best.1,
             tokens,

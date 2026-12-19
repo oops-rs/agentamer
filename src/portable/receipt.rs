@@ -116,6 +116,7 @@ impl Receipt {
             return Err(Conflict::Busy);
         }
         self.coverage.keys.extend(keys);
+        self.coverage.sequence = next.sequence;
         self.fence = next;
         Ok(next)
     }
@@ -134,7 +135,8 @@ impl Receipt {
         if self.finished.contains_key(&operation) {
             return Err(Conflict::Duplicate);
         }
-        if plan.target != expected.target
+        if plan.sequence != expected.sequence
+            || plan.target != expected.target
             || plan.selected.iter().any(|k| self.coverage.contains(*k))
         {
             return Err(Conflict::Stale);
@@ -146,6 +148,7 @@ impl Receipt {
         } else {
             Stage::TurnPending
         };
+        self.coverage.sequence = next.sequence;
         self.fence = next;
         Ok(next)
     }
@@ -185,7 +188,6 @@ impl Receipt {
                 Running
             }
             (Running, Finished(outcome)) => {
-                self.coverage.keys.extend(std::mem::take(&mut self.pending));
                 self.finished.insert(op, outcome);
                 Idle
             }
@@ -197,6 +199,7 @@ impl Receipt {
             self.pending.clear();
             self.operation = None
         }
+        self.coverage.sequence = next.sequence;
         self.fence = next;
         Ok(next)
     }
