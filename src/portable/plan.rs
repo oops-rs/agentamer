@@ -70,6 +70,8 @@ pub enum PlanError {
     Encoding,
 }
 
+/// Use one deterministic authorization snapshot throughout selection and
+/// omission enumeration. Items may be visited repeatedly or skipped.
 /// The host must explicitly approve the exact text as safe, inert, and
 /// secret-free for this destination. A display decision is insufficient.
 pub trait Policy {
@@ -95,17 +97,17 @@ pub struct Omission {
 }
 
 /// Narrow, non-deserializable payload. No native call or permission state.
-pub struct Plan {
+pub struct Selection {
     pub(crate) target: Target,
     pub(crate) channel: Channel,
     pub(crate) selected: Vec<Key>,
     pub(crate) sequence: u64,
-    omitted: Vec<Omission>,
+
     encoded: String,
     tokens: usize,
     bytes: usize,
 }
-impl Plan {
+impl Selection {
     pub fn target(&self) -> Target {
         self.target
     }
@@ -114,9 +116,6 @@ impl Plan {
     }
     pub fn selected(&self) -> &[Key] {
         &self.selected
-    }
-    pub fn omitted(&self) -> &[Omission] {
-        &self.omitted
     }
     /// JSON transport data. Native separates history from the real prompt.
     /// Inline has a single prompt with a quoted history prefix.
@@ -128,6 +127,25 @@ impl Plan {
     }
     pub fn bytes(&self) -> usize {
         self.bytes
+    }
+}
+
+/// Eager form of a selection, retaining every authorized omission.
+pub struct Plan {
+    selection: Selection,
+    omitted: Vec<Omission>,
+}
+
+impl std::ops::Deref for Plan {
+    type Target = Selection;
+    fn deref(&self) -> &Selection {
+        &self.selection
+    }
+}
+
+impl Plan {
+    pub fn omitted(&self) -> &[Omission] {
+        &self.omitted
     }
 }
 
@@ -231,12 +249,12 @@ impl HandoffIndex {
         if target != reference.target || self.scope() != target.scope {
             return None;
         }
-        let item = self.items()?.find(|i| i.slot().key == reference.key)?;
+        let item = self.get(reference.key)?;
         let (_, text) = visible(item)?;
         policy.approve(target, item).then_some(text)
     }
 
-    /// Select intact history by priority, then restore chronological order.
+    /// Select intact history and materialize all authorized omissions.
     /// Selection is conservative and does not attempt to maximize packing.
     pub fn plan(
         &self,
@@ -247,6 +265,27 @@ impl HandoffIndex {
         budget: Budget,
         policy: &impl Policy,
     ) -> Result<Plan, PlanError> {
+        let (selection, omissions) =
+            self.select(target, coverage, channel, prompt, budget, policy)?;
+        Ok(Plan {
+            selection,
+            omitted: omissions.collect(),
+        })
+    }
+
+    /// Select intact history, leaving exact omission enumeration to the caller.
+    /// Drop the iterator before advancing a receipt. It borrows the same
+    /// index, coverage and policy snapshot. Skipping it grants no coverage.
+    /// Filtering may still scan all items for sparse or denied histories.
+    pub fn select<'a>(
+        &'a self,
+        target: Target,
+        coverage: &'a Coverage,
+        channel: Channel,
+        prompt: &str,
+        budget: Budget,
+        policy: &'a impl Policy,
+    ) -> Result<(Selection, impl Iterator<Item = Omission> + 'a), PlanError> {
         if channel == Channel::Unavailable
             || (channel == Channel::Inline && prompt.trim_start().starts_with('/'))
         {
@@ -269,54 +308,41 @@ impl HandoffIndex {
         }
         let empty = render(channel, prompt, &[])?;
         let (base, _) = fits(&empty).ok_or(PlanError::PromptTooLarge)?;
-        let mut candidates = Vec::new();
-        let mut first = None;
-        let mut latest = [None; 3];
-        for item in items {
-            let Some((role, text)) = visible(item) else {
-                continue;
-            };
-            if coverage.contains(item.slot().key) || !policy.approve(target, item) {
-                continue;
-            }
-            let i = candidates.len();
-            match role {
-                Speaker::User => {
-                    first.get_or_insert(i);
-                    latest[0] = Some(i)
-                }
-                Speaker::Assistant => latest[1] = Some(i),
-            }
-            if item.slot().completion == Completion::Interrupted {
-                latest[2] = Some(i)
-            }
-            candidates.push((item, role, text));
-        }
-        let priority = [latest[0], latest[1], first, latest[2]];
+        let eligible = move |item: &'a Item| {
+            let (role, text) = visible(item)?;
+            (!coverage.contains(item.slot().key) && policy.approve(target, item))
+                .then_some((item, role, text))
+        };
+        let candidates = || self.items().into_iter().flatten().filter_map(eligible);
+        let latest_user = candidates().rev().find(|c| c.1 == Speaker::User);
+        let latest_assistant = candidates().rev().find(|c| c.1 == Speaker::Assistant);
+        let first_user = candidates().find(|c| c.1 == Speaker::User);
+        let interrupted = self.interrupted().find_map(eligible);
+        let priority = [latest_user, latest_assistant, first_user, interrupted];
         let mut parts = Vec::new();
         let mut remaining = budget.bytes - base;
-        for i in priority
-            .into_iter()
-            .flatten()
-            .chain((0..candidates.len()).rev())
-        {
+        for (item, role, text) in priority.into_iter().flatten().chain(candidates().rev()) {
             // Even an empty user quote with single-digit IDs exceeds
             // 100 bytes. Avoid serializing every older item into a tiny gap.
             if remaining < 100 {
                 break;
             }
-            let (item, role, text) = candidates[i];
+
             if text.len() > remaining - 100 {
                 continue;
             }
             let slot = item.slot();
-            if priority.contains(&Some(i)) && parts.iter().any(|(_, key, _)| *key == slot.key) {
+            let preferred = priority
+                .iter()
+                .flatten()
+                .any(|c| c.0.slot().key == slot.key);
+            if preferred && parts.iter().any(|(_, key, _)| *key == slot.key) {
                 continue;
             }
             let part = quote(item, role, text, channel)?;
             // A single high-priority item must not starve all smaller
             // candidates when the token ceiling is tighter than the byte cap.
-            if (priority.contains(&Some(i)) || part.len() > 512)
+            if (preferred || part.len() > 512)
                 && fits(&render(
                     channel,
                     prompt,
@@ -329,7 +355,7 @@ impl HandoffIndex {
             if part.len() <= remaining {
                 remaining -= part.len();
                 parts.push((slot.order, slot.key, part));
-            } else if !priority.contains(&Some(i)) {
+            } else if !preferred {
                 // Stop filling once the recency suffix hits its byte bound.
                 break;
             }
@@ -351,22 +377,23 @@ impl HandoffIndex {
         parts.sort_unstable_by_key(|p| p.0);
         let selected: Vec<_> = parts.iter().map(|p| p.1).collect();
         let included: BTreeSet<_> = selected.iter().copied().collect();
-        let omitted = candidates
-            .iter()
+        let omissions = items
+            .filter_map(eligible)
             .map(|(item, _, _)| item.slot().key)
-            .filter(|k| !included.contains(k))
-            .map(|key| Omission { target, key })
-            .collect();
+            .filter(move |key| !included.contains(key))
+            .map(move |key| Omission { target, key });
         let (bytes, tokens) = fits(&best.1).ok_or(PlanError::PromptTooLarge)?;
-        Ok(Plan {
-            target,
-            channel,
-            selected,
-            sequence: coverage.sequence,
-            omitted,
-            encoded: best.1,
-            tokens,
-            bytes,
-        })
+        Ok((
+            Selection {
+                target,
+                channel,
+                selected,
+                sequence: coverage.sequence,
+                encoded: best.1,
+                tokens,
+                bytes,
+            },
+            omissions,
+        ))
     }
 }

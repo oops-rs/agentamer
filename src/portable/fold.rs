@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Host evidence about the exact source position. Never derive this from prefixes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +26,7 @@ pub enum Change {
 pub struct HandoffIndex {
     scope: Scope,
     blocked: bool,
+    interruptions: BTreeSet<u64>,
     by_order: BTreeMap<u64, Item>,
     ids: BTreeMap<Id, u64>,
     origins: BTreeMap<Origin, Option<Id>>,
@@ -37,6 +38,7 @@ impl HandoffIndex {
         Self {
             scope,
             blocked: false,
+            interruptions: BTreeSet::new(),
             by_order: BTreeMap::new(),
             ids: BTreeMap::new(),
             origins: BTreeMap::new(),
@@ -55,6 +57,20 @@ impl HandoffIndex {
     ) -> Option<impl DoubleEndedIterator<Item = &Item> + ExactSizeIterator> {
         (!self.blocked).then(|| self.by_order.values())
     }
+    pub(super) fn get(&self, key: Key) -> Option<&Item> {
+        if self.blocked {
+            return None;
+        }
+        self.by_order
+            .get(self.ids.get(&key.id)?)
+            .filter(|item| item.slot().key == key)
+    }
+    pub(super) fn interrupted(&self) -> impl Iterator<Item = &Item> {
+        self.interruptions
+            .iter()
+            .rev()
+            .filter_map(|order| self.by_order.get(order))
+    }
     /// Call immediately on reader Reset, before rescanning. Discard old
     /// derived state even if the new epoch cannot be allocated.
     pub fn reset(&mut self) -> Option<Scope> {
@@ -65,6 +81,13 @@ impl HandoffIndex {
             ..self.scope
         });
         Some(self.scope)
+    }
+    fn valid_source(&mut self, origin: Origin) -> bool {
+        *self
+            .generations
+            .entry(origin.source)
+            .or_insert(origin.generation)
+            == origin.generation
     }
     fn quarantine(&mut self) -> Change {
         self.blocked = true;
@@ -87,12 +110,7 @@ impl HandoffIndex {
         }
         let id = slot.key.id;
         let origin = item.origin();
-        if *self
-            .generations
-            .entry(origin.source)
-            .or_insert(origin.generation)
-            != origin.generation
-        {
+        if !self.valid_source(origin) {
             return self.quarantine();
         }
         if mapping == Mapping::Imported {
@@ -138,6 +156,11 @@ impl HandoffIndex {
             }
             Change::Inserted
         };
+        if slot.completion == Completion::Interrupted {
+            self.interruptions.insert(slot.order);
+        } else if change == Change::Revised {
+            self.interruptions.remove(&slot.order);
+        }
         self.ids.insert(id, slot.order);
         self.origins.insert(origin, Some(id));
         self.by_order.insert(slot.order, item);
@@ -185,6 +208,10 @@ impl HandoffIndex {
                 },
                 mapping,
             );
+        }
+        // Excluded rows also carry physical continuity evidence.
+        if !self.valid_source(origin) {
+            return self.quarantine();
         }
         let excluded = |this: &mut Self| {
             if this.ids.contains_key(&slot.key.id) || this.origins.contains_key(&origin) {

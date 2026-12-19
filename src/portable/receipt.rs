@@ -14,6 +14,9 @@ pub enum Stage {
     Idle,
     HistoryPending,
     HistoryUnknown,
+    /// A later item arrived before a missing predecessor. Archive this
+    /// receipt and reconcile placement before binding a new generation.
+    HistoryGap,
     ReadyForTurn,
     TurnPending,
     TurnUnknown,
@@ -41,7 +44,8 @@ pub enum Conflict {
 pub enum Evidence<'a> {
     /// Positive acknowledgement of every selected native history item.
     Injected,
-    /// Exact acknowledged subset. The rest remains uncertain.
+    /// Newly acknowledged keys in delivery order. Only a prefix permits
+    /// continued use of this append-only destination.
     Partial(&'a [Key]),
     /// Positive proof the remaining history was not consumed. Replan.
     HistoryRefused,
@@ -64,7 +68,7 @@ pub struct Receipt {
     coverage: Coverage,
     stage: Stage,
     operation: Option<Id>,
-    pending: BTreeSet<Key>,
+    pending: Vec<Key>,
     finished: BTreeMap<Id, Outcome>,
 }
 impl Receipt {
@@ -77,7 +81,7 @@ impl Receipt {
             coverage: Coverage::empty(target),
             stage: Stage::Idle,
             operation: None,
-            pending: BTreeSet::new(),
+            pending: Vec::new(),
             finished: BTreeMap::new(),
         }
     }
@@ -126,7 +130,7 @@ impl Receipt {
         &mut self,
         expected: Fence,
         operation: Id,
-        plan: &Plan,
+        plan: &Selection,
     ) -> Result<Fence, Conflict> {
         let next = self.next(expected)?;
         if self.stage != Stage::Idle {
@@ -142,7 +146,7 @@ impl Receipt {
             return Err(Conflict::Stale);
         }
         self.operation = Some(operation);
-        self.pending = plan.selected.iter().copied().collect();
+        self.pending.clone_from(&plan.selected);
         self.stage = if plan.channel == Channel::Native && !self.pending.is_empty() {
             Stage::HistoryPending
         } else {
@@ -166,15 +170,21 @@ impl Receipt {
                 let acknowledged: BTreeSet<_> = keys.iter().copied().collect();
                 if keys.is_empty()
                     || keys.len() != acknowledged.len()
-                    || !acknowledged.is_subset(&self.pending)
+                    || self
+                        .pending
+                        .iter()
+                        .filter(|k| acknowledged.contains(k))
+                        .count()
+                        != keys.len()
                 {
                     return Err(Conflict::Invalid);
                 }
-                for key in keys {
-                    self.pending.remove(key);
-                    self.coverage.keys.insert(*key);
-                }
-                if self.pending.is_empty() {
+                let prefix = self.pending.starts_with(keys);
+                self.pending.retain(|k| !acknowledged.contains(k));
+                self.coverage.keys.extend(acknowledged);
+                if !prefix {
+                    HistoryGap
+                } else if self.pending.is_empty() {
                     ReadyForTurn
                 } else {
                     HistoryUnknown

@@ -539,6 +539,29 @@ fn native_exclusions_survive_permissive_text_policy() {
     }
     assert!(plan(&t).selected().is_empty());
     assert!(plan(&t).omitted().is_empty());
+    t.apply(item(2, "approved"), Mapping::Original);
+    let reference = Omission {
+        target: T,
+        key: Key { id: 2, revision: 1 },
+    };
+    assert!(t.resolve(reference, T, &Approved).is_some());
+    record.event.position = 77;
+    assert_eq!(
+        t.observe(item(3, "").slot(), 1, 2, &record, Mapping::Original),
+        Change::Quarantined
+    );
+    assert!(t.resolve(reference, T, &Approved).is_none());
+    assert!(matches!(
+        t.plan(
+            T,
+            &Coverage::empty(T),
+            Channel::Native,
+            "",
+            Budget::default(),
+            &Approved
+        ),
+        Err(PlanError::Quarantined)
+    ));
 }
 
 #[test]
@@ -589,4 +612,105 @@ fn stale_ack_and_foreign_target_do_not_advance() {
         recovered.begin(recovered.fence(), 1, &retry),
         Err(Conflict::Duplicate)
     );
+}
+
+#[test]
+fn partial_gap_preserves_positive_evidence_and_blocks_backfill() {
+    let mut t = HandoffIndex::new(S);
+    for i in 1..=3 {
+        let mut v = item(i, "history");
+        let Item::V1 { slot, .. } = &mut v;
+        slot.order = 4 - i; // ID sorting must not substitute for wire order.
+        t.apply(v, Mapping::Original);
+    }
+    let p = plan(&t);
+    let mut r = Receipt::new(T);
+    let f = r.begin(r.fence(), 7, &p).expect("reserve");
+    let mut r: Receipt =
+        serde_json::from_slice(&serde_json::to_vec(&r).expect("save")).expect("restore");
+    let f = r
+        .advance(f, Evidence::Partial(&p.selected()[..1]))
+        .expect("prefix");
+    assert_eq!(r.stage(), Stage::HistoryUnknown);
+    let f = r
+        .advance(f, Evidence::Partial(&p.selected()[2..]))
+        .expect("gap");
+    assert_eq!(r.stage(), Stage::HistoryGap);
+    assert!(r.coverage().contains(p.selected()[2]));
+    assert!(!r.coverage().contains(p.selected()[1]));
+    assert_eq!(
+        r.advance(f, Evidence::HistoryRefused),
+        Err(Conflict::Invalid)
+    );
+    assert_eq!(r.advance(f, Evidence::BeginTurn), Err(Conflict::Invalid));
+    assert_eq!(r.begin(f, 8, &p), Err(Conflict::Busy));
+}
+
+#[test]
+fn lazy_selection_matches_eager_and_rechecks_revisions() {
+    let mut t = HandoffIndex::new(S);
+    let mut r = Receipt::new(T);
+    for i in 1..=500 {
+        let mut v = item(i, if i % 5 == 0 { "SECRET" } else { "可见" });
+        let Item::V1 { slot, .. } = &mut v;
+        if i == 11 {
+            slot.completion = Completion::Interrupted
+        }
+        if i % 7 == 0 {
+            r.confirm_native(r.fence(), &[slot.key]).expect("native");
+        }
+        t.apply(v, Mapping::Original);
+    }
+    for c in [Channel::Inline, Channel::Native] {
+        let eager = t
+            .plan(T, r.coverage(), c, "next", Budget::default(), &Approved)
+            .expect("eager");
+        let (payload, lazy) = t
+            .select(T, r.coverage(), c, "next", Budget::default(), &Approved)
+            .expect("lazy");
+        assert_eq!(payload.encoded(), eager.encoded());
+        assert!(payload.selected().contains(&Key {
+            id: 11,
+            revision: 1
+        }));
+        assert_eq!(lazy.collect::<Vec<_>>(), eager.omitted());
+        assert!(
+            eager
+                .omitted()
+                .iter()
+                .all(|o| o.key.id % 5 != 0 && o.key.id % 7 != 0)
+        );
+    }
+    let reference = t
+        .plan(
+            T,
+            r.coverage(),
+            Channel::Native,
+            "",
+            Budget::default(),
+            &Approved,
+        )
+        .expect("plan")
+        .omitted()[0];
+    let mut v = item(reference.key.id, "");
+    let Item::V1 { slot, body, .. } = &mut v;
+    slot.key.revision += 1;
+    *body = Body::Local(serde_json::Value::Null);
+    assert_eq!(t.apply(v, Mapping::Original), Change::Revised);
+    assert!(t.resolve(reference, T, &Approved).is_none());
+    let mut edit = item(11, "corrected");
+    let Item::V1 { slot, .. } = &mut edit;
+    slot.key.revision += 1;
+    t.apply(edit, Mapping::Original);
+    let (payload, _) = t
+        .select(
+            T,
+            r.coverage(),
+            Channel::Native,
+            "next",
+            Budget::default(),
+            &Approved,
+        )
+        .expect("selection");
+    assert!(!payload.selected().iter().any(|k| k.id == 11));
 }
