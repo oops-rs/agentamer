@@ -68,6 +68,9 @@ pub struct Receipt {
     coverage: Coverage,
     stage: Stage,
     operation: Option<Id>,
+    // Prior drafts serialized a sorted set. Never infer wire order from
+    // that array, even for a partially confirmed delivery.
+    #[serde(rename = "pending_in_wire_order")]
     pending: Vec<Key>,
     finished: BTreeMap<Id, Outcome>,
 }
@@ -126,6 +129,9 @@ impl Receipt {
     }
     /// Reserve an attempt. Persist the frozen payload (or its private digest)
     /// alongside this state. Send only after the host wins its durable CAS.
+    /// This checks receipt freshness only. Bind an immutable attempt ID and
+    /// revalidate authorization and the source snapshot before every send,
+    /// including a separate BeginTurn after injection.
     pub fn begin(
         &mut self,
         expected: Fence,

@@ -673,7 +673,41 @@ fn lazy_selection_matches_eager_and_rechecks_revisions() {
             id: 11,
             revision: 1
         }));
-        assert_eq!(lazy.collect::<Vec<_>>(), eager.omitted());
+        let omitted = lazy.collect::<Vec<_>>();
+        assert_eq!(omitted, eager.omitted());
+        let expected: Vec<_> = (1..=500).filter(|i| i % 5 != 0 && i % 7 != 0).collect();
+        assert_eq!(expected.len(), 343);
+        assert!(omitted.iter().all(|o| o.target == T && o.key.revision == 1));
+        assert!(omitted.windows(2).all(|w| w[0].key.id < w[1].key.id));
+        assert!(payload.selected().windows(2).all(|w| w[0].id < w[1].id));
+        let mut all: Vec<_> = payload
+            .selected()
+            .iter()
+            .map(|k| k.id)
+            .chain(omitted.iter().map(|o| o.key.id))
+            .collect();
+        all.sort_unstable();
+        assert_eq!(all, expected);
+        let mut copy: Receipt =
+            serde_json::from_slice(&serde_json::to_vec(&r).expect("save")).expect("restore");
+        let (ready, mut iter) = t
+            .select(T, copy.coverage(), c, "next", Budget::default(), &Approved)
+            .expect("selection");
+        assert_eq!(iter.next(), omitted.first().copied());
+        drop(iter);
+        let f = copy.begin(copy.fence(), 8, &ready).expect("reserve");
+        if c == Channel::Native {
+            copy.advance(f, Evidence::Injected).expect("injected");
+        } else {
+            copy.advance(f, Evidence::Accepted).expect("accepted");
+        }
+        assert!(omitted.iter().all(|o| !copy.coverage().contains(o.key)));
+        assert!(
+            payload
+                .selected()
+                .iter()
+                .all(|k| copy.coverage().contains(*k))
+        );
         assert!(
             eager
                 .omitted()
@@ -713,4 +747,73 @@ fn lazy_selection_matches_eager_and_rechecks_revisions() {
         )
         .expect("selection");
     assert!(!payload.selected().iter().any(|k| k.id == 11));
+}
+
+#[test]
+fn host_cas_and_snapshot_boundaries() {
+    let mut t = HandoffIndex::new(S);
+    t.apply(item(1, "inherited"), Mapping::Original);
+    let mut marker = item(2, "");
+    let Item::V1 { body, .. } = &mut marker;
+    *body = Body::Compaction;
+    t.apply(marker, Mapping::Original);
+    let mut sibling = item(3, "foreign");
+    let Item::V1 { slot, .. } = &mut sibling;
+    slot.scope.branch += 1;
+    assert_eq!(t.apply(sibling, Mapping::Original), Change::Ignored);
+    let mut store = Receipt::new(T);
+    let before = plan(&t);
+    assert_eq!(before.selected().len(), 1);
+    assert!(!before.encoded().contains("foreign"));
+    let bytes = serde_json::to_vec(&store).expect("persist");
+    let mut won = 0;
+    for operation in [1, 2] {
+        let mut attempt: Receipt = serde_json::from_slice(&bytes).expect("load");
+        let expected = attempt.fence();
+        attempt
+            .begin(expected, operation, &before)
+            .expect("local transition");
+        if store.fence() == expected {
+            store = attempt;
+            won += 1;
+        }
+    }
+    assert_eq!(won, 1);
+    let old = serde_json::to_string(&store)
+        .expect("encode")
+        .replace("pending_in_wire_order", "pending");
+    assert!(serde_json::from_str::<Receipt>(&old).is_err());
+    store
+        .advance(store.fence(), Evidence::Injected)
+        .expect("injected");
+    // Native retention is uncertain after compaction. The host fences off
+    // the old target and refuses to send its already prepared user turn.
+    let current = Target {
+        generation: T.generation + 1,
+        ..T
+    };
+    assert_ne!(store.fence().target, current);
+    let fresh = Receipt::new(current);
+    assert!(!fresh.coverage().contains(before.selected()[0]));
+    assert!(matches!(
+        t.plan(
+            current,
+            store.coverage(),
+            Channel::Native,
+            "",
+            Budget::default(),
+            &Approved
+        ),
+        Err(PlanError::Stale)
+    ));
+    let mut redaction = item(1, "");
+    let Item::V1 { body, slot, .. } = &mut redaction;
+    slot.key.revision += 1;
+    *body = Body::Local(serde_json::Value::Null);
+    t.apply(redaction, Mapping::Original);
+    let now = plan(&t);
+    assert_ne!(before.selected(), now.selected());
+    assert!(now.selected().is_empty());
+    t.reset();
+    assert_ne!(before.target().scope, t.scope());
 }
