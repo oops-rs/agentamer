@@ -942,6 +942,12 @@ fn claude_rows_classify_once_before_selection_or_omission() {
         json!("hello"),
         json!([text("HIDDEN-SIBLING"),{"type":"thinking","thinking":"INTERNAL"}]),
         json!([text("echo"), text("copy")]),
+        json!([
+            text("safe<system-reminder>a<system-rem"),
+            text("inder>b</system-reminder>PRIVATE</system-reminder>tail")
+        ]),
+        json!([text("PRIVATE</system-reminder>")]),
+        json!([text("PRIVATE<system-reminder>")]),
     ] {
         writeln!(file,"{}",json!({"type":"user","sessionId":"fixture","cwd":"/PRIVATE","message":{"role":"user","content":content}})).expect("write");
     }
@@ -1007,7 +1013,7 @@ fn claude_rows_classify_once_before_selection_or_omission() {
                 let result = view.observe_row(slot, 1, 1, group, mapping);
                 assert_eq!(
                     result,
-                    if matches!(id, 1 | 4 | 5) {
+                    if matches!(id, 1 | 4..=8) {
                         Change::Ignored
                     } else {
                         Change::Inserted
@@ -1019,7 +1025,7 @@ fn claude_rows_classify_once_before_selection_or_omission() {
                 break;
             }
         }
-        assert_eq!(id, 7);
+        assert_eq!(id, 10);
         assert!(paused);
         assert_eq!(view.slot_count(), Some(4));
         // Only a fresh target after the boundary. No retention assumed.

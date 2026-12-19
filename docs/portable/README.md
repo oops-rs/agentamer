@@ -87,6 +87,7 @@ An incomplete or reordered group quarantines the view. Keep a genuine
 prompt separately when any part is a host delivery.
 
 The adapter joins all-text Claude parts before removing user reminders.
+Nested or unbalanced reminder tags exclude the whole user message.
 Working directory and stop metadata stay out of the quote. A non-text
 sibling excludes the message even if provider reasoning is hidden from the
 projection. Full and micro compaction records contribute only a boundary.

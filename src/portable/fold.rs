@@ -310,6 +310,25 @@ impl HandoffIndex {
                     return excluded(self);
                 }
                 if role == Role::User {
+                    // The presentation helper stops at the first close. Do
+                    // not expose any part of a nested or unbalanced reminder.
+                    let mut inside = false;
+                    for tag in text.split('<').skip(1) {
+                        if tag.starts_with("system-reminder>") {
+                            if inside {
+                                return excluded(self);
+                            }
+                            inside = true;
+                        } else if tag.starts_with("/system-reminder>") {
+                            if !inside {
+                                return excluded(self);
+                            }
+                            inside = false;
+                        }
+                    }
+                    if inside {
+                        return excluded(self);
+                    }
                     let UserText::Prompt(prompt) = plain_user_text(&text) else {
                         return excluded(self);
                     };
