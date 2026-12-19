@@ -149,3 +149,6 @@ impl Detail {
 
 mod plan;
 pub use plan::*;
+
+mod receipt;
+pub use receipt::*;

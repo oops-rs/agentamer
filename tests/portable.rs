@@ -258,3 +258,153 @@ fn final_wire_budget_and_private_omissions() {
         Err(PlanError::NeedsUserInput)
     ));
 }
+
+#[test]
+fn crash_partial_ack_and_fences() {
+    use Evidence::*;
+    let mut index = HandoffIndex::new(S);
+    index.apply(item(1, "a"), Mapping::Original);
+    index.apply(item(2, "b"), Mapping::Original);
+    let p = plan(&index);
+    let mut r = Receipt::new(T);
+    let initial = r.fence();
+    let first = r.begin(initial, 3, &p).expect("reserve");
+    assert_eq!(r.begin(initial, 3, &p), Err(Conflict::Stale));
+    assert_eq!(
+        r.advance(first, Partial(&[Key { id: 1, revision: 2 }])),
+        Err(Conflict::Invalid)
+    );
+    let f = r
+        .advance(first, Partial(&p.selected()[..1]))
+        .expect("partial");
+    assert_eq!(r.stage(), Stage::HistoryUnknown);
+    assert_eq!(r.begin(f, 3, &p), Err(Conflict::Busy));
+    r.advance(f, HistoryRefused)
+        .expect("remaining proven absent");
+    let remaining = index
+        .plan(
+            T,
+            r.coverage(),
+            Channel::Native,
+            "now",
+            Budget::default(),
+            &Approved,
+        )
+        .expect("delta");
+    assert_eq!(remaining.selected(), &p.selected()[1..]);
+    r.begin(r.fence(), 3, &remaining).expect("explicit retry");
+    r.advance(r.fence(), Lost).expect("missing");
+    assert_eq!(r.stage(), Stage::HistoryUnknown);
+    r.advance(r.fence(), Injected)
+        .expect("positive reconciliation");
+    r.advance(r.fence(), BeginTurn).expect("prepare turn");
+    let saved = serde_json::to_string(&r).expect("store");
+    assert!(!saved.contains("now"));
+    let mut r: Receipt = serde_json::from_str(&saved).expect("crash recovery");
+    r.advance(r.fence(), Lost).expect("turn unknown");
+    assert_eq!(r.stage(), Stage::TurnUnknown);
+    assert_eq!(r.begin(r.fence(), 3, &p), Err(Conflict::Busy));
+    assert_eq!(r.advance(r.fence(), BeginTurn), Err(Conflict::Invalid));
+    r.advance(r.fence(), Accepted).expect("confirmed consumed");
+    r.advance(r.fence(), Finished(Outcome::Interrupted))
+        .expect("end");
+    assert_eq!(r.outcome(3), Some(Outcome::Interrupted));
+    assert_eq!(r.begin(r.fence(), 3, &p), Err(Conflict::Duplicate));
+    let mut new = Receipt::new(Target { generation: 2, ..T });
+    assert_eq!(new.begin(new.fence(), 4, &p), Err(Conflict::Stale));
+    let mut edit = item(1, "edited");
+    let Item::V1 { slot, .. } = &mut edit;
+    slot.key.revision = 2;
+    index.apply(edit, Mapping::Original);
+    let mut marker = item(5, "");
+    let Item::V1 { body, .. } = &mut marker;
+    *body = Body::Compaction;
+    index.apply(marker, Mapping::Original);
+    let d = index
+        .plan(
+            T,
+            r.coverage(),
+            Channel::Inline,
+            "now",
+            Budget::default(),
+            &Approved,
+        )
+        .expect("edit");
+    assert_eq!(d.selected(), &[Key { id: 1, revision: 2 }]);
+    r.begin(r.fence(), 4, &d).expect("inline");
+    r.advance(r.fence(), Lost).expect("lost inline");
+    assert!(!r.coverage().contains(d.selected()[0]));
+    r.advance(r.fence(), TurnRefused).expect("proven absent");
+    assert!(!r.coverage().contains(d.selected()[0]));
+    index.reset();
+    assert!(matches!(
+        index.plan(
+            T,
+            r.coverage(),
+            Channel::Native,
+            "",
+            Budget::default(),
+            &Approved
+        ),
+        Err(PlanError::Stale)
+    ));
+}
+
+#[test]
+fn hundred_round_trips_each() {
+    use Evidence::*;
+    for route in [&[0, 1, 0][..], &[0, 1, 2, 0][..]] {
+        let mut index = HandoffIndex::new(S);
+        let mut targets = (0..3)
+            .map(|instance| Receipt::new(Target { instance, ..T }))
+            .collect::<Vec<_>>();
+        let mut seen = [const { std::collections::BTreeSet::new() }; 3];
+        let mut executions = std::collections::BTreeSet::new();
+        let mut n = 0;
+        for _ in 0..100 {
+            for &i in route {
+                let r = &mut targets[i];
+                let channel = if i == 0 {
+                    Channel::Native
+                } else {
+                    Channel::Inline
+                };
+                let p = index
+                    .plan(
+                        r.fence().target,
+                        r.coverage(),
+                        channel,
+                        "same",
+                        Budget::default(),
+                        &Approved,
+                    )
+                    .expect("plan");
+                assert_eq!(p.selected().len(), n as usize - seen[i].len());
+                for k in p.selected() {
+                    assert!(seen[i].insert(k.id))
+                }
+                n += 1;
+                r.begin(r.fence(), n, &p).expect("reserve");
+                if r.stage() == Stage::HistoryPending {
+                    r.advance(r.fence(), Injected).expect("history");
+                    r.advance(r.fence(), BeginTurn).expect("start");
+                }
+                assert!(executions.insert(n));
+                r.advance(r.fence(), Accepted).expect("accept");
+                r.advance(r.fence(), Finished(Outcome::Completed))
+                    .expect("end");
+                assert_eq!(r.begin(r.fence(), n, &p), Err(Conflict::Duplicate));
+                let native = item(n, "same");
+                r.confirm_native(r.fence(), &[native.slot().key])
+                    .expect("native");
+                seen[i].insert(n);
+                index.apply(native, Mapping::Original);
+                let mut copy = item(n, "imported");
+                let Item::V1 { origin, .. } = &mut copy;
+                origin.source = 99;
+                index.apply(copy, Mapping::Imported);
+            }
+        }
+        assert_eq!(executions.len(), 100 * route.len());
+    }
+}
