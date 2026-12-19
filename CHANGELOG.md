@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 (candidate)
+## 0.5.0
 
 - Added opt-in `portable-transcript` for versioned host-authorized items,
   bounded history selection and per-target delivery receipts. Existing
@@ -8,6 +8,10 @@
 - Inline context requires explicit acceptance of retention and possible
   auxiliary requests. Delivery, access checks, queue ownership, storage
   and reconciliation remain with the host. See [integration](docs/portable/README.md).
+- Codex request continuity does not guarantee native history display.
+  Claude Code and agy can retain inline history in their transcripts.
+  Unknown delivery pauses for reconciliation. Reject unpublished draft
+  receipts and revalidate authorization before every send.
 
 ## 0.4.1
 
