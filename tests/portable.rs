@@ -79,6 +79,7 @@ fn reader_pagination_and_unknown_mapping() {
         writeln!(file,"{}",serde_json::json!({"type":"response_item","payload":{"type":"message","role":"user","content":text}})).expect("fixture");
     }
     let source = Transcript::open(Source::codex(file.path())).expect("open");
+    let mut expected = None;
     for records in [1, 2, 20] {
         let mut index = HandoffIndex::new(S);
         let mut cursor = ContentCursor::default();
@@ -114,6 +115,13 @@ fn reader_pagination_and_unknown_mapping() {
             }
         }
         assert_eq!(index.slot_count(), Some(3));
+        let payload = plan(&index);
+        assert!(!payload.encoded().contains("imported"));
+        assert_eq!(payload.selected().len(), 3);
+        assert_eq!(
+            payload.encoded(),
+            expected.get_or_insert_with(|| payload.encoded().to_owned())
+        );
         assert_eq!(
             index.apply(item(6, "?"), Mapping::Unknown),
             Change::Quarantined
@@ -531,4 +539,54 @@ fn native_exclusions_survive_permissive_text_policy() {
     }
     assert!(plan(&t).selected().is_empty());
     assert!(plan(&t).omitted().is_empty());
+}
+
+#[test]
+fn stale_ack_and_foreign_target_do_not_advance() {
+    let mut index = HandoffIndex::new(S);
+    index.apply(item(1, "history"), Mapping::Original);
+    let mut r = Receipt::new(T);
+    let p = plan(&index);
+    let pending = r.begin(r.fence(), 1, &p).expect("begin");
+    let mut wrong = pending;
+    wrong.target.instance += 1;
+    assert_eq!(r.advance(wrong, Evidence::Injected), Err(Conflict::Stale));
+    assert_eq!(
+        r.advance(pending, Evidence::Accepted),
+        Err(Conflict::Invalid)
+    );
+    assert_eq!(r.fence(), pending);
+    let unknown = r.advance(pending, Evidence::Lost).expect("lost");
+    assert_eq!(r.advance(pending, Evidence::Injected), Err(Conflict::Stale));
+    assert_eq!(r.begin(unknown, 2, &p), Err(Conflict::Busy));
+    assert!(!r.coverage().contains(p.selected()[0]));
+    r.advance(unknown, Evidence::HistoryRefused).expect("proof");
+    assert_eq!(r.begin(r.fence(), 2, &p), Err(Conflict::Stale));
+    let retry = index
+        .plan(
+            T,
+            r.coverage(),
+            Channel::Inline,
+            "x",
+            Budget::default(),
+            &Approved,
+        )
+        .expect("new attempt");
+    let sent = r.begin(r.fence(), 1, &retry).expect("begin");
+    let running = r.advance(sent, Evidence::Accepted).expect("ack");
+    assert!(r.coverage().contains(p.selected()[0]));
+    assert_eq!(
+        r.advance(running, Evidence::TurnRefused),
+        Err(Conflict::Invalid)
+    );
+    let stored = serde_json::to_vec(&r).expect("save");
+    let mut recovered: Receipt = serde_json::from_slice(&stored).expect("recover");
+    assert_eq!(recovered.begin(running, 1, &retry), Err(Conflict::Busy));
+    recovered
+        .advance(running, Evidence::Finished(Outcome::Failed))
+        .expect("failed");
+    assert_eq!(
+        recovered.begin(recovered.fence(), 1, &retry),
+        Err(Conflict::Duplicate)
+    );
 }
