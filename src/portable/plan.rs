@@ -29,6 +29,41 @@ impl Coverage {
     pub fn target(&self) -> Target {
         self.target
     }
+    // Merge adjacent coverage keys with each ordered traversal. Logical IDs
+    // need not follow transcript order. On a reversal or a long skip, use
+    // exact tree lookups for the rest of this traversal.
+    fn probe(&self, reverse: bool) -> impl FnMut(Key) -> bool + '_ {
+        let mut iter = self.keys.iter();
+        let mut next = move || {
+            if reverse {
+                iter.next_back()
+            } else {
+                iter.next()
+            }
+        };
+        let mut current = next();
+        let mut previous = None;
+        let mut fallback = false;
+        move |key| {
+            let precedes = |a: Key, b: Key| if reverse { a > b } else { a < b };
+            if previous.is_some_and(|prev| precedes(key, prev)) {
+                fallback = true
+            }
+            previous = Some(key);
+            if !fallback {
+                for _ in 0..8 {
+                    match current {
+                        None => return false,
+                        Some(k) if precedes(*k, key) => current = next(),
+                        Some(k) => return *k == key,
+                    }
+                }
+                fallback = true;
+            }
+            self.contains(key)
+        }
+    }
+
     pub fn contains(&self, key: Key) -> bool {
         self.keys.contains(&key)
     }
@@ -308,20 +343,36 @@ impl HandoffIndex {
         }
         let empty = render(channel, prompt, &[])?;
         let (base, _) = fits(&empty).ok_or(PlanError::PromptTooLarge)?;
-        let eligible = move |item: &'a Item| {
-            let (role, text) = visible(item)?;
-            (!coverage.contains(item.slot().key) && policy.approve(target, item))
-                .then_some((item, role, text))
+        let eligible = move |reverse| {
+            let mut covered = coverage.probe(reverse);
+            move |item: &'a Item| {
+                if covered(item.slot().key) {
+                    return None;
+                }
+                let (role, text) = visible(item)?;
+                policy.approve(target, item).then_some((item, role, text))
+            }
         };
-        let candidates = || self.items().into_iter().flatten().filter_map(eligible);
-        let latest_user = candidates().rev().find(|c| c.1 == Speaker::User);
-        let latest_assistant = candidates().rev().find(|c| c.1 == Speaker::Assistant);
-        let first_user = candidates().find(|c| c.1 == Speaker::User);
-        let interrupted = self.interrupted().find_map(eligible);
+        let newest = || {
+            self.items()
+                .into_iter()
+                .flatten()
+                .rev()
+                .filter_map(eligible(true))
+        };
+        let latest_user = newest().find(|c| c.1 == Speaker::User);
+        let latest_assistant = newest().find(|c| c.1 == Speaker::Assistant);
+        let first_user = self
+            .items()
+            .into_iter()
+            .flatten()
+            .filter_map(eligible(false))
+            .find(|c| c.1 == Speaker::User);
+        let interrupted = self.interrupted().find_map(eligible(true));
         let priority = [latest_user, latest_assistant, first_user, interrupted];
         let mut parts = Vec::new();
         let mut remaining = budget.bytes - base;
-        for (item, role, text) in priority.into_iter().flatten().chain(candidates().rev()) {
+        for (item, role, text) in priority.into_iter().flatten().chain(newest()) {
             // Even an empty user quote with single-digit IDs exceeds
             // 100 bytes. Avoid serializing every older item into a tiny gap.
             if remaining < 100 {
@@ -378,7 +429,7 @@ impl HandoffIndex {
         let selected: Vec<_> = parts.iter().map(|p| p.1).collect();
         let included: BTreeSet<_> = selected.iter().copied().collect();
         let omissions = items
-            .filter_map(eligible)
+            .filter_map(eligible(false))
             .map(|(item, _, _)| item.slot().key)
             .filter(move |key| !included.contains(key))
             .map(move |key| Omission { target, key });
@@ -395,5 +446,46 @@ impl HandoffIndex {
             },
             omissions,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coverage_probe_matches_exact_membership_in_both_directions() {
+        let mut coverage = Coverage::empty(Target {
+            scope: Scope {
+                conversation: 1,
+                branch: 2,
+                epoch: 3,
+            },
+            instance: 4,
+            generation: 5,
+        });
+        for id in 0..500 {
+            if id % 7 != 0 {
+                coverage.keys.insert(Key {
+                    id,
+                    revision: id % 3,
+                });
+            }
+        }
+        for reverse in [false, true] {
+            for stride in [1, 2, 17, 77] {
+                let mut probe = coverage.probe(reverse);
+                for i in 0..1000 {
+                    let n = i * stride % 500;
+                    let id = if reverse { 499 - n } else { n };
+                    let key = Key {
+                        id,
+                        revision: if i % 11 == 0 { 4 } else { id % 3 },
+                    };
+                    assert_eq!(probe(key), coverage.contains(key));
+                    assert_eq!(probe(key), coverage.contains(key));
+                }
+            }
+        }
     }
 }
