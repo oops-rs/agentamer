@@ -86,7 +86,9 @@ pub enum ContentOrigin {
 
 /// One projected event. The pair of position and index is local to this
 /// content view and source incarnation. Never use this stream to bill usage.
-#[derive(PartialEq, Eq)]
+/// Equality compares projected public fields only. It cannot establish that
+/// two source rows or their eligibility for transfer are identical.
+#[derive(Eq)]
 #[non_exhaustive]
 pub struct ContentRecord {
     pub event: Event,
@@ -105,6 +107,35 @@ pub struct ContentRecord {
     #[cfg(all(feature = "portable-transcript", feature = "transcript-claude"))]
     pub(crate) claude_row: (u16, bool),
     pub blocks: Vec<Block>,
+}
+
+impl PartialEq for ContentRecord {
+    fn eq(&self, other: &Self) -> bool {
+        // Private grouping evidence must not distinguish otherwise equal
+        // projections when the reader elides reasoning blocks.
+        let Self {
+            event,
+            origin,
+            message_id,
+            request_ref,
+            leaf_id,
+            blocks,
+            #[cfg(feature = "transcript-agy")]
+            agy_step_pending,
+            #[cfg(all(feature = "portable-transcript", feature = "transcript-claude"))]
+                claude_row: _,
+        } = self;
+        #[cfg(feature = "transcript-agy")]
+        if agy_step_pending != &other.agy_step_pending {
+            return false;
+        }
+        event == &other.event
+            && origin == &other.origin
+            && message_id == &other.message_id
+            && request_ref == &other.request_ref
+            && leaf_id == &other.leaf_id
+            && blocks == &other.blocks
+    }
 }
 
 impl ContentRecord {

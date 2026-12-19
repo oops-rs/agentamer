@@ -961,7 +961,7 @@ fn claude_rows_classify_once_before_selection_or_omission() {
         let mut id = 0;
         let mut paused = false;
         loop {
-            let page = t
+            let mut page = t
                 .content()
                 .poll(
                     &cursor,
@@ -973,13 +973,21 @@ fn claude_rows_classify_once_before_selection_or_omission() {
                 .expect("read");
             for group in page
                 .records
-                .chunk_by(|a, b| a.event.position == b.event.position)
+                .chunk_by_mut(|a, b| a.event.position == b.event.position)
             {
                 id += 1;
                 let slot = item(id, "").slot();
+                if id == 2 {
+                    group.reverse();
+                    assert_eq!(
+                        HandoffIndex::new(S).observe_row(slot, 1, 1, group, Mapping::Original),
+                        Change::Quarantined
+                    );
+                    group.reverse();
+                }
                 if id == 1 {
                     assert_eq!(group.len(), 3);
-                    for r in group {
+                    for r in group.iter() {
                         let mut isolated = HandoffIndex::new(S);
                         assert_eq!(
                             isolated.observe(slot, 1, 1, r, Mapping::Original),
