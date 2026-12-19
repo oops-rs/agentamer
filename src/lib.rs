@@ -42,3 +42,6 @@ pub mod transcript;
     feature = "transcript-claude"
 ))]
 mod checked_json;
+
+#[cfg(feature = "portable-transcript")]
+pub mod portable;
