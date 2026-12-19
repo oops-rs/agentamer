@@ -924,3 +924,139 @@ fn retry_requires_refusal_and_a_fresh_attempt_fence() {
     assert_eq!(r.advance(first, Evidence::Injected), Err(Conflict::Stale));
     assert_eq!(r.stage(), Stage::HistoryPending);
 }
+
+#[cfg(feature = "transcript-claude")]
+#[test]
+fn claude_rows_classify_once_before_selection_or_omission() {
+    use agentamer::transcript::{ContentCursor, Kind, Limits, Source, Transcript};
+    use serde_json::json;
+    use std::io::Write;
+    let mut file = tempfile::NamedTempFile::new().expect("file");
+    let text = |s: &str| json!({"type":"text","text":s});
+    for content in [
+        json!([text("safe<system-reminder>"),text("INTERNAL</system-reminder>"),{"type":"image","source":{"path":"PRIVATE"}}]),
+        json!([
+            text("safe<system-reminder>"),
+            text("INTERNAL</system-reminder>tail")
+        ]),
+        json!("hello"),
+        json!([text("HIDDEN-SIBLING"),{"type":"thinking","thinking":"INTERNAL"}]),
+        json!([text("echo"), text("copy")]),
+    ] {
+        writeln!(file,"{}",json!({"type":"user","sessionId":"fixture","cwd":"/PRIVATE","message":{"role":"user","content":content}})).expect("write");
+    }
+    for subtype in ["compact_boundary", "microcompact_boundary"] {
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"system","subtype":subtype,"sessionId":"fixture","content":"PRIVATE"})
+        )
+        .expect("write");
+    }
+    let t = Transcript::open(Source::claude(file.path()).expect_session("fixture".to_owned()))
+        .expect("open");
+    for records in [1, 50] {
+        let mut view = HandoffIndex::new(S);
+        let mut cursor = ContentCursor::default();
+        let mut id = 0;
+        let mut paused = false;
+        loop {
+            let page = t
+                .content()
+                .poll(
+                    &cursor,
+                    Limits {
+                        records,
+                        ..Default::default()
+                    },
+                )
+                .expect("read");
+            for group in page
+                .records
+                .chunk_by(|a, b| a.event.position == b.event.position)
+            {
+                id += 1;
+                let slot = item(id, "").slot();
+                if id == 1 {
+                    assert_eq!(group.len(), 3);
+                    for r in group {
+                        let mut isolated = HandoffIndex::new(S);
+                        assert_eq!(
+                            isolated.observe(slot, 1, 1, r, Mapping::Original),
+                            Change::Quarantined
+                        );
+                        assert!(isolated.slot_count().is_none());
+                    }
+                }
+                if matches!(group[0].event.kind, Kind::Compaction(_)) {
+                    paused = true;
+                }
+                let mapping = if id == 5 {
+                    Mapping::Imported
+                } else {
+                    Mapping::Original
+                };
+                let result = view.observe_row(slot, 1, 1, group, mapping);
+                assert_eq!(
+                    result,
+                    if matches!(id, 1 | 4 | 5) {
+                        Change::Ignored
+                    } else {
+                        Change::Inserted
+                    }
+                );
+            }
+            cursor = page.next;
+            if !page.more {
+                break;
+            }
+        }
+        assert_eq!(id, 7);
+        assert!(paused);
+        assert_eq!(view.slot_count(), Some(4));
+        // Only a fresh target after the boundary. No retention assumed.
+        let target = Target { generation: 2, ..T };
+        for channel in [Channel::Inline, Channel::Native] {
+            let coverage = Coverage::empty(target);
+            let plan = view
+                .plan(
+                    target,
+                    &coverage,
+                    channel,
+                    "now",
+                    Budget::default(),
+                    &Approved,
+                )
+                .expect("plan");
+            assert_eq!(
+                plan.selected().iter().map(|k| k.id).collect::<Vec<_>>(),
+                [2, 3]
+            );
+            assert!(plan.encoded().contains("safetail") && plan.encoded().contains("hello"));
+            for private in ["INTERNAL", "PRIVATE", "HIDDEN-SIBLING", "echo", "reminder"] {
+                assert!(!plan.encoded().contains(private));
+            }
+            let small = view
+                .plan(
+                    target,
+                    &coverage,
+                    channel,
+                    "now",
+                    Budget {
+                        bytes: 40,
+                        ..Budget::default()
+                    },
+                    &Approved,
+                )
+                .expect("small");
+            assert_eq!(
+                small.omitted().iter().map(|o| o.key.id).collect::<Vec<_>>(),
+                [2, 3]
+            );
+            assert_eq!(
+                view.resolve(small.omitted()[0], target, &Approved),
+                Some("safetail")
+            );
+        }
+    }
+}

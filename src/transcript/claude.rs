@@ -235,7 +235,25 @@ pub(super) fn project(
     }
     let begin = out.len();
     projection::emit(record, base, out, reasoning, summaries)?;
+    #[cfg(feature = "portable-transcript")]
+    let row = {
+        let content = &record["message"]["content"];
+        let text_only = content.is_string()
+            || content.as_array().is_some_and(|parts| {
+                parts
+                    .iter()
+                    .all(|b| b.is_string() || (b["type"] == "text" && b["text"].is_string()))
+            });
+        (
+            u16::try_from(out.len() - begin).map_err(|_| Diagnostic::Oversized)?,
+            text_only,
+        )
+    };
     for projected in &mut out[begin..] {
+        #[cfg(feature = "portable-transcript")]
+        {
+            projected.claude_row = row;
+        }
         projected.leaf_id.clone_from(&leaf_id);
         projected.origin = match record["type"].as_str() {
             Some("summary") => ContentOrigin::ClaudeSummary,

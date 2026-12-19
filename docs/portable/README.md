@@ -31,7 +31,8 @@ does not manage cloud sessions or change harness configuration.
 ## Minimal host path
 
 1. Bind one authorized view to `HandoffIndex::new(scope)`. Use `apply` for
-   verified items or `observe` for canonical records after application filtering.
+   verified items. After application filtering use `observe_row` for complete
+   Claude rows and `observe` for individual Codex or agy records.
 2. Call `select` with the target, its receipt coverage, channel, verbatim
    prompt, budget and immutable policy. Drop the omission iterator when
    unnecessary. The convenience `plan` collects it eagerly using the same code.
@@ -76,7 +77,23 @@ does not manage cloud sessions or change harness configuration.
 
 ## Pull and plan
 
-Feed ordered pages through HandoffIndex::observe or apply. The reader
+Claude JSONL projection can produce multiple records per line. Within one
+session-scoped page, group adjacent records at the same physical position
+with `page.records.chunk_by(|a, b| a.event.position == b.event.position)`.
+Submit each complete group to `observe_row` in index order with one source,
+generation, slot and mapping. Keep the first index as the logical origin.
+Never concatenate pages, sessions or generations to reconstruct a group.
+An incomplete or reordered group quarantines the view. Keep a genuine
+prompt separately when any part is a host delivery.
+
+The adapter joins all-text Claude parts before removing user reminders.
+Working directory and stop metadata stay out of the quote. A non-text
+sibling excludes the message even if provider reasoning is hidden from the
+projection. Full and micro compaction records contribute only a boundary.
+Detect compaction at intake and pause delta sends until retention is
+confirmed or a new target is bound. The index does not rotate targets.
+
+The reader
 adapter excludes Codex notification copies. Applications must still separate
 delivery envelopes, injected context, hooks and automatic continuation before
 mapping. Plain user-role text alone cannot prove human origin. Use the host send

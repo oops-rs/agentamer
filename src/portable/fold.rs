@@ -169,6 +169,8 @@ impl HandoffIndex {
 
     /// Bind an already session-scoped native observation to the host's
     /// selected main branch. Sidechains need a separate authorized view.
+    /// For Claude use `observe_row` with every record at the same position.
+    /// An isolated part of a multi-record Claude row quarantines the view.
     #[cfg(any(
         feature = "transcript-codex",
         feature = "transcript-claude",
@@ -182,6 +184,33 @@ impl HandoffIndex {
         record: &crate::transcript::ContentRecord,
         mapping: Mapping,
     ) -> Change {
+        self.observe_row(
+            slot,
+            source,
+            generation,
+            std::slice::from_ref(record),
+            mapping,
+        )
+    }
+
+    /// Observe one complete Claude source row in projection order. Group
+    /// records from one scoped page by position before calling this method.
+    /// Pass exactly one record for other runtimes. Never join sources.
+    /// Use one logical slot and mapping for the entire row. An imported
+    /// envelope needs a separate host record for any genuine prompt.
+    #[cfg(any(
+        feature = "transcript-codex",
+        feature = "transcript-claude",
+        feature = "transcript-agy"
+    ))]
+    pub fn observe_row(
+        &mut self,
+        slot: Slot,
+        source: Id,
+        generation: u64,
+        records: &[crate::transcript::ContentRecord],
+        mapping: Mapping,
+    ) -> Change {
         use crate::transcript::{Block, ContentOrigin, Kind, Role, UserText, plain_user_text};
         if self.blocked {
             return Change::Quarantined;
@@ -189,7 +218,33 @@ impl HandoffIndex {
         if slot.scope != self.scope {
             return Change::Ignored;
         }
+        let Some(record) = records.first() else {
+            return self.quarantine();
+        };
         let e = &record.event;
+        #[cfg(feature = "transcript-claude")]
+        let claude = e.runtime == crate::transcript::Runtime::Claude;
+        #[cfg(not(feature = "transcript-claude"))]
+        let claude = false;
+        if !claude && records.len() != 1 {
+            return self.quarantine();
+        }
+        #[cfg(feature = "transcript-claude")]
+        if claude
+            && (records.len() != usize::from(record.claude_row.0)
+                || records.iter().enumerate().any(|(i, r)| {
+                    r.event.runtime != e.runtime
+                        || r.event.position != e.position
+                        || r.event.index as usize != i
+                        || r.event.session_id != e.session_id
+                        || r.event.native_id != e.native_id
+                        || r.event.sidechain != e.sidechain
+                        || r.origin != record.origin
+                        || r.claude_row != record.claude_row
+                }))
+        {
+            return self.quarantine();
+        }
         let origin = Origin {
             source,
             generation,
@@ -222,7 +277,10 @@ impl HandoffIndex {
         };
         // A notification can repeat a response at another position. Only
         // canonical records are eligible, even with a permissive policy.
-        if e.sidechain || record.origin != ContentOrigin::Native {
+        let boundary = claude
+            && record.origin == ContentOrigin::ClaudeSystem
+            && matches!(e.kind, Kind::Compaction(_));
+        if e.sidechain || (record.origin != ContentOrigin::Native && !boundary) {
             return excluded(self);
         }
         #[cfg(feature = "transcript-agy")]
@@ -232,11 +290,19 @@ impl HandoffIndex {
         let body = match e.kind {
             Kind::Compaction(_) => Body::Compaction,
             Kind::Message(role @ (Role::User | Role::Assistant)) => {
+                #[cfg(feature = "transcript-claude")]
+                if claude && !record.claude_row.1 {
+                    return excluded(self);
+                }
+                if records.iter().any(|r| r.event.kind != e.kind) {
+                    return excluded(self);
+                }
                 let mut text = String::new();
-                for block in &record.blocks {
+                for block in records.iter().flat_map(|r| &r.blocks) {
                     match block {
                         Block::Text(t) => text.push_str(t),
                         Block::Stop(_) => {}
+                        Block::WorkingDirectory(_) if claude => {}
                         _ => return excluded(self),
                     }
                 }

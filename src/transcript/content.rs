@@ -100,6 +100,10 @@ pub struct ContentRecord {
     /// status does not guarantee immutability. Unknown states return None.
     #[cfg(feature = "transcript-agy")]
     pub agy_step_pending: Option<bool>,
+    // Only the portable adapter needs to validate whole Claude rows.
+    // Preserve evidence of skipped non-text siblings without their contents.
+    #[cfg(all(feature = "portable-transcript", feature = "transcript-claude"))]
+    pub(crate) claude_row: (u16, bool),
     pub blocks: Vec<Block>,
 }
 
@@ -114,6 +118,8 @@ impl ContentRecord {
             leaf_id: None,
             #[cfg(feature = "transcript-agy")]
             agy_step_pending: None,
+            #[cfg(all(feature = "portable-transcript", feature = "transcript-claude"))]
+            claude_row: (1, false),
         }
     }
 }
