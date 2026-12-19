@@ -1,0 +1,23 @@
+running 2 tests
+..
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+codex 0.178.0
+{"turn": 1, "kind": "codex", "resumed": false, "selected": [], "h4_bytes": 31, "frame_bytes": 42, "model": ["H5Q001"], "codex_turns": ["H5Q001", "H5A001"], "acp_replay_chunks": null}
+native records 13 prior envelopes 0
+claude 2.1.352
+{"turn": 2, "kind": "claude", "resumed": false, "selected": [1, 2], "h4_bytes": 439, "frame_bytes": 450, "model": ["H5Q001", "H5A001", "H5Q002"], "codex_turns": null, "acp_replay_chunks": null}
+native records 13 prior envelopes 0
+agy 1.6.0
+{"turn": 3, "kind": "agy", "resumed": false, "selected": [1, 2, 3, 4], "h4_bytes": 753, "frame_bytes": 764, "model": ["H5Q001", "H5A001", "H5Q002", "H5A002", "H5Q003"], "codex_turns": null, "acp_replay_chunks": 0}
+native records 2 prior envelopes 0
+{"turn": 4, "kind": "codex", "resumed": true, "selected": [3, 4, 5, 6], "h4_bytes": 859, "frame_bytes": 1114, "model": ["H5Q001", "H5A001", "H5Q002", "H5A002", "H5Q003", "H5A003", "H5Q004"], "codex_turns": ["H5Q001", "H5A001", "H5Q004", "H5A004"], "acp_replay_chunks": null}
+native records 27 prior envelopes 1
+{"turn": 5, "kind": "agy", "resumed": true, "selected": [7, 8], "h4_bytes": 439, "frame_bytes": 450, "model": ["H5Q001", "H5A001", "H5Q002", "H5A002", "H5Q003", "H5A003", "H5Q004", "H5A004", "H5Q005"], "codex_turns": null, "acp_replay_chunks": 2}
+native records 5 prior envelopes 1
+{"turn": 6, "kind": "claude", "resumed": true, "selected": [5, 6, 7, 8, 9, 10], "h4_bytes": 1068, "frame_bytes": 1079, "model": ["H5Q001", "H5A001", "H5Q002", "H5A002", "H5Q003", "H5A003", "H5Q004", "H5A004", "H5Q005", "H5A005", "H5Q006"], "codex_turns": null, "acp_replay_chunks": null}
+native records 23 prior envelopes 1
+{"turn": 7, "kind": "codex", "resumed": true, "selected": [9, 10, 11, 12], "h4_bytes": 862, "frame_bytes": 1117, "model": ["H5Q001", "H5A001", "H5Q002", "H5A002", "H5Q003", "H5A003", "H5Q004", "H5A004", "H5Q005", "H5A005", "H5Q006", "H5A006", "H5Q007"], "codex_turns": ["H5Q001", "H5A001", "H5Q004", "H5A004", "H5Q007", "H5A007"], "acp_replay_chunks": null}
+native records 41 prior envelopes 2
+complete 7 auxiliary model bodies rejected 0 agy no-tools rejected 1
+codex interrupted once, thread/read markers ['H5Q099']
