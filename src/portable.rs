@@ -50,6 +50,12 @@ pub enum Speaker {
 pub enum Body {
     Visible(Speaker, String),
     Local(serde_json::Value),
+    /// Optional authorized local detail, always excluded from handoffs.
+    Tool {
+        call: Id,
+        result: bool,
+        details: Vec<Detail>,
+    },
     Compaction,
 }
 
@@ -86,5 +92,57 @@ impl Item {
     pub fn body(&self) -> &Body {
         let Self::V1 { body, .. } = self;
         body
+    }
+}
+
+mod fold;
+pub use fold::*;
+
+/// Structured fragments retained only after a host storage decision.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Detail {
+    Output(String),
+    Stderr(String),
+    Diff {
+        path: Option<String>,
+        before: Option<String>,
+        after: Option<String>,
+        patch: Option<String>,
+    },
+    Move {
+        from: String,
+        to: String,
+    },
+}
+
+#[cfg(any(
+    feature = "transcript-codex",
+    feature = "transcript-claude",
+    feature = "transcript-agy"
+))]
+impl Detail {
+    /// Explicit opt-in per authorized block. Does not resolve attachments.
+    pub fn from_block(block: &crate::transcript::Block) -> Option<Self> {
+        use crate::transcript::Block;
+        Some(match block {
+            Block::Output(s) => Self::Output(s.clone()),
+            Block::Stderr(s) => Self::Stderr(s.clone()),
+            Block::Diff {
+                path,
+                before,
+                after,
+                patch,
+            } => Self::Diff {
+                path: path.clone(),
+                before: before.clone(),
+                after: after.clone(),
+                patch: patch.clone(),
+            },
+            Block::Move { from, to } => Self::Move {
+                from: from.clone(),
+                to: to.clone(),
+            },
+            _ => return None,
+        })
     }
 }
