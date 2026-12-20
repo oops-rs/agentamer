@@ -64,14 +64,25 @@ pub(super) struct State {
     anchor: [u8; 32],
 }
 
-pub(super) fn anchor(file: &mut fs::File, end: u64) -> Result<[u8; 32], Error> {
+// Hash disjoint ranges. Short prefixes are covered once, even where
+// the head and tail windows would overlap. Never hash unconsumed bytes.
+pub(super) fn anchor(file: &mut fs::File, end: u64, full: bool) -> Result<[u8; 32], Error> {
+    const WINDOW: u64 = 4096;
     let mut hash = Sha256::new();
-    let mut buf = [0; 512];
-    for start in [0, end.saturating_sub(512)] {
-        let n = (end - start).min(512) as usize;
+    let mut buf = [0; WINDOW as usize];
+    let head = if full { end } else { end.min(WINDOW) };
+    for (start, stop) in [(0, head), (head.max(end.saturating_sub(WINDOW)), end)] {
+        if start == stop {
+            continue;
+        }
         file.seek(SeekFrom::Start(start)).map_err(|_| Error::Io)?;
-        file.read_exact(&mut buf[..n]).map_err(|_| Error::Reset)?;
-        hash.update(&buf[..n]);
+        let mut left = stop - start;
+        while left > 0 {
+            let n = left.min(WINDOW) as usize;
+            file.read_exact(&mut buf[..n]).map_err(|_| Error::Reset)?;
+            hash.update(&buf[..n]);
+            left -= n as u64;
+        }
     }
     Ok(hash.finalize().into())
 }
@@ -310,7 +321,9 @@ pub(super) fn poll(source: &Source, limits: Limits, batch: &mut Batch) -> Result
         return Err(Error::Reset);
     }
     state.stamp = stamp;
-    if meta.len() < offset || (offset > 0 && anchor(&mut file, offset)? != state.anchor) {
+    if meta.len() < offset
+        || (offset > 0 && anchor(&mut file, offset, source.full_prefix)? != state.anchor)
+    {
         return Err(Error::Reset);
     }
     let progress = scan(
@@ -336,7 +349,7 @@ pub(super) fn poll(source: &Source, limits: Limits, batch: &mut Batch) -> Result
         {
             return Err(Error::Reset);
         }
-        state.anchor = anchor(&mut file, state.offset)?;
+        state.anchor = anchor(&mut file, state.offset, source.full_prefix)?;
     }
     cursor.jsonl = Some(state);
     Ok(())

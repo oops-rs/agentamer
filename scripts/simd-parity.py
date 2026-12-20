@@ -75,7 +75,7 @@ def walk(builds, path, mode, limit, marks=None):
             else:
                 state = cursor["jsonl" if mode == "meta" else "json"]
                 prefix = path.read_bytes()[:state["offset"]]
-                assert bytes(state["anchor"]) == hashlib.sha256(prefix[:512] + prefix[-512:]).digest()
+                assert bytes(state["anchor"]) == hashlib.sha256(prefix[:4096] + prefix[max(4096, len(prefix) - 4096):]).digest()
         reverse = mode == "reverse"
         rows = batch + rows if reverse else rows + batch
         if not (earlier if reverse else more):

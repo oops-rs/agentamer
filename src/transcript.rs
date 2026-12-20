@@ -174,6 +174,8 @@ pub struct Source {
     runtime: Runtime,
     expected: Option<String>,
     key: Option<[u8; 32]>,
+    #[cfg(any(feature = "transcript-codex", feature = "transcript-claude"))]
+    full_prefix: bool,
     #[cfg(feature = "transcript-agy")]
     step_window: usize,
 }
@@ -196,6 +198,8 @@ impl Source {
             runtime,
             expected: None,
             key: None,
+            #[cfg(any(feature = "transcript-codex", feature = "transcript-claude"))]
+            full_prefix: false,
             #[cfg(feature = "transcript-agy")]
             step_window: 2,
         }
@@ -207,6 +211,16 @@ impl Source {
     #[cfg(feature = "transcript-agy")]
     pub fn agy_step_window(mut self, rows: usize) -> Self {
         self.step_window = rows;
+        self
+    }
+    /// Hash all JSONL bytes before each bookmark instead of bounded edges.
+    /// For stable files this catches middle edits even with simultaneous growth.
+    /// Costs linear I/O per bookmark outside Limits and bytes_read. Repeated
+    /// pagination can be quadratic. Changing policy requires a fresh scan.
+    /// This does not lock out concurrent writers. Invalid for agy.
+    #[cfg(any(feature = "transcript-codex", feature = "transcript-claude"))]
+    pub fn verify_jsonl_prefix(mut self) -> Self {
+        self.full_prefix = true;
         self
     }
     pub fn expect_session(mut self, id: impl Into<String>) -> Self {
@@ -292,6 +306,10 @@ impl Source {
         if self.step_window != 2 {
             h.update([0xff, self.step_window as u8]);
         }
+        #[cfg(any(feature = "transcript-codex", feature = "transcript-claude"))]
+        if self.full_prefix {
+            h.update([0xfe]);
+        }
         h.update([self.runtime as u8]);
         h.update(self.path.as_os_str().as_encoded_bytes());
         h.update([0]);
@@ -367,6 +385,13 @@ impl Transcript {
         }
         #[cfg(feature = "transcript-agy")]
         if source.step_window != 2 && source.runtime != Runtime::Agy {
+            return Err(Error::InvalidSource);
+        }
+        #[cfg(all(
+            feature = "transcript-agy",
+            any(feature = "transcript-codex", feature = "transcript-claude")
+        ))]
+        if source.full_prefix && source.runtime == Runtime::Agy {
             return Err(Error::InvalidSource);
         }
         if source.expected.as_ref().is_some_and(|id| {

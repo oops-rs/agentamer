@@ -27,6 +27,9 @@ pub(super) struct JsonState {
 #[derive(Default)]
 struct Identity {
     blocks: usize,
+    // Poll-local only. Forward history and idle edges often coincide
+    // with the boundary already checked against this file.
+    verified: Option<(u64, [u8; 32])>,
     // A pinned Claude root applies only from its own physical line.
     root: Option<u64>,
     session: Option<String>,
@@ -139,12 +142,16 @@ impl Identity {
 
     fn edge(
         &self,
+        source: &Source,
         file: &mut fs::File,
         meta: &fs::Metadata,
         offset: u64,
         cut: Cut,
     ) -> Result<ContentCursor, Error> {
-        let anchor = jsonl::anchor(file, offset)?;
+        let anchor = match self.verified {
+            Some((at, digest)) if at == offset => digest,
+            _ => jsonl::anchor(file, offset, source.full_prefix)?,
+        };
         Ok(ContentCursor {
             session: if self.root.is_some_and(|start| offset <= start) {
                 None
@@ -419,7 +426,7 @@ pub(super) fn json_at(
         #[cfg(feature = "transcript-claude")]
         claude_root(&mut file, source, &meta, limits, offset, &mut identity)?;
     }
-    let cursor = identity.edge(&mut file, &meta, offset, Cut::Boundary)?;
+    let cursor = identity.edge(source, &mut file, &meta, offset, Cut::Boundary)?;
     let after = file.metadata().map_err(|_| Error::Io)?;
     if after.len() < meta.len()
         || (after.len() == meta.len() && meta.modified().ok() != after.modified().ok())
@@ -459,10 +466,11 @@ pub(super) fn json_page(
         }
         if len < saved.length
             || (saved.length == len && saved.modified != meta.modified().ok())
-            || jsonl::anchor(&mut file, saved.offset)? != saved.anchor
+            || jsonl::anchor(&mut file, saved.offset, source.full_prefix)? != saved.anchor
         {
             return Err(Error::Reset);
         }
+        identity.verified = Some((saved.offset, saved.anchor));
         identity.session = cursor.session.clone();
         identity.child = saved.child;
         (saved.offset, saved.cut)
@@ -546,7 +554,7 @@ pub(super) fn json_page(
         page.more =
             !reverse || (matches!(next_cut, Cut::Boundary) && !page.pending && offset < len);
     }
-    page.next = identity.edge(&mut file, &meta, offset, next_cut)?;
+    page.next = identity.edge(source, &mut file, &meta, offset, next_cut)?;
     if let Some(batch) = joint {
         let saved = page.next.json.as_ref().ok_or(Error::InvalidCursor)?;
         let skipping = if let Cut::Forward(start) = saved.cut {
@@ -565,7 +573,7 @@ pub(super) fn json_page(
         batch.bytes_read = page.bytes_read;
     }
     if let Some((offset, mark)) = prior {
-        page.earlier = Some(identity.edge(&mut file, &meta, offset, mark)?);
+        page.earlier = Some(identity.edge(source, &mut file, &meta, offset, mark)?);
     }
     let after = file.metadata().map_err(|_| Error::Io)?;
     if after.len() < len || (after.len() == len && meta.modified().ok() != after.modified().ok()) {
