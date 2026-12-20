@@ -105,10 +105,13 @@ Reset means discard the cursor and aggregates together, reauthorize the
 source and rescan. A missing file, busy DB or I/O error leaves the input
 cursor unchanged. JSONL continuity checks path, runtime, expected identity,
 key, file identity (Unix device/inode or creation time elsewhere), length,
-modification time at equal length and SHA-256 of the first and last 512
+modification time at equal length and SHA-256 of the first and last 4096
 committed bytes. This catches ordinary rotation and truncation. Arbitrary
 in-place edits with growth, restored timestamps or reused identities can
-evade bounded checks. Use a fresh scan for non-append-only sources.
+evade bounded checks. Use `Source::verify_jsonl_prefix()` for a full
+prefix check on stable mutable JSONL or rebuild from a stable snapshot.
+Existing nonempty JSONL bookmarks from 0.5.0 can reset on upgrade.
+See [H6](h6/README.md) for cost and recovery.
 
 ## Privacy and repeated reads
 

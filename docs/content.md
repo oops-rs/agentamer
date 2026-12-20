@@ -164,7 +164,10 @@ Persist only trusted versioned state. On Reset discard both edges and
 derived state for that source, reauthorize and rebuild. A missing file,
 busy database or failed read leaves the caller's cursor unchanged.
 JSONL checks identity, length, equal-length modification time and SHA-256
-anchors over the first and preceding 512 bytes. SQLite rechecks adjacent
+anchors over the first and preceding 4096 committed bytes, counting overlap
+once. For stable mutable files, `Source::verify_jsonl_prefix()` covers all
+bytes up to each edge at linear cost per edge. See [H6](h6/README.md)
+for upgrade, reverse paging and concurrency limits. SQLite rechecks adjacent
 row digests. The [agy reader](content-agy.md) can extend its default
 two-step window and separately verify saved forward edges. Arbitrary old in-place edits, timestamp preservation and
 backfills outside the reconciliation window require a fresh scan. Polling
