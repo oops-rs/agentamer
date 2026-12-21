@@ -476,3 +476,11 @@ async fn canceled_pong_resumes_without_duplicate_bytes() {
         [1, 2, 3]
     );
 }
+
+#[test]
+fn arrays_are_not_rpc_objects() {
+    for text in [r#"["2.0",1,"call",{}]"#, r#"  ["2.0","6","request"]"#] {
+        assert!(parse(text).is_err(), "accepted positional envelope");
+    }
+    assert!(parse(" \t\r\n{\"method\":\"fine\"}").is_ok());
+}

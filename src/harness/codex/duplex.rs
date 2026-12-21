@@ -147,6 +147,10 @@ struct Envelope {
 }
 
 fn parse(text: &str) -> io::Result<Incoming> {
+    // Derived struct deserializers also accept positional sequences.
+    if !text.trim_start().starts_with('{') {
+        return Err(invalid());
+    }
     let e: Envelope = serde_json::from_str(text).map_err(|_| invalid())?;
     if e.jsonrpc.is_some_and(|v| v != "2.0") {
         return Err(invalid());

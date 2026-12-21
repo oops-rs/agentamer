@@ -155,6 +155,7 @@ impl WebSocket {
                 message: Vec::new(),
                 limit,
                 in_message: false,
+                frames: 0,
             },
             writer: WsWriter { write, rng },
         })
@@ -223,6 +224,7 @@ pub struct WsReader {
     /// A fragmented message so far.
     message: Vec<u8>,
     in_message: bool,
+    frames: u8,
     limit: Option<usize>,
 }
 
@@ -234,7 +236,17 @@ impl WsReader {
             // that awaits it, up to the daemon's dispatch: 8 KiB each, which
             // an unoptimised build copies onto the stack at each await.
             self.buf.reserve(READ_CHUNK);
-            let got = self.read.read_buf(&mut self.buf).await?;
+            // A previous large frame can leave megabytes of spare capacity.
+            // Bound read-ahead and the tail shifted by drain on tiny frames.
+            let got = if self.limit.is_some() {
+                let bytes = (n - self.buf.len()).max(READ_CHUNK);
+                (&mut self.read)
+                    .take(bytes as u64)
+                    .read_buf(&mut self.buf)
+                    .await?
+            } else {
+                self.read.read_buf(&mut self.buf).await?
+            };
             if got == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
@@ -309,7 +321,16 @@ impl WsReader {
     /// The next text message, ping or close.
     pub async fn next(&mut self) -> io::Result<Incoming> {
         loop {
+            // Persist the budget across calls (including ping replies).
+            // Only yield between frames, after storing all partial state.
+            if self.frames == 32 {
+                self.frames = 0;
+                tokio::task::yield_now().await;
+            }
             let (fin, opcode, payload) = self.frame().await?;
+            if self.limit.is_some() {
+                self.frames += 1;
+            }
             match opcode {
                 0x0..=0x2 => {
                     if opcode != 0x0 {
@@ -446,6 +467,7 @@ mod tests {
             message: Vec::new(),
             limit: None,
             in_message: false,
+            frames: 0,
         };
         {
             let need = reader.need(2);
@@ -458,5 +480,56 @@ mod tests {
         far.write_all(&[0x81, 0x00]).await.unwrap();
         reader.need(2).await.unwrap();
         assert_eq!(reader.buf, [0x81, 0x00]);
+    }
+}
+
+#[cfg(all(test, feature = "codex-duplex"))]
+mod fairness {
+    use super::*;
+
+    #[tokio::test]
+    async fn large_capacity_does_not_amplify_read_ahead() {
+        let (near, mut far) = tokio::io::duplex(4 * READ_CHUNK);
+        let (read, _write) = tokio::io::split(Box::new(near) as Box<dyn Stream>);
+        far.write_all(&[0; 2 * READ_CHUNK]).await.unwrap();
+        let mut reader = WsReader {
+            read,
+            buf: Vec::with_capacity(1 << 20),
+            message: vec![],
+            in_message: false,
+            frames: 0,
+            limit: Some(1 << 20),
+        };
+        reader.need(2).await.unwrap();
+        assert!(reader.buf.len() <= READ_CHUNK);
+    }
+
+    #[tokio::test]
+    async fn buffered_controls_yield_without_losing_fragment() {
+        let (near, _far) = tokio::io::duplex(64);
+        let (read, _write) = tokio::io::split(Box::new(near) as Box<dyn Stream>);
+        let mut buf = Vec::with_capacity(1 << 20);
+        buf.extend([1, 1, b'a']);
+        for _ in 0..128 {
+            buf.extend([138, 0]);
+        }
+        buf.extend([128, 1, b'b']);
+        let mut reader = WsReader {
+            read,
+            buf,
+            message: vec![],
+            in_message: false,
+            frames: 0,
+            limit: Some(1 << 20),
+        };
+        tokio::select! {
+            biased;
+            _=reader.next()=>panic!("did not yield"),
+            _=std::future::ready(())=>{}
+        }
+        assert_eq!(
+            reader.next().await.unwrap(),
+            Incoming::Text("ab".to_owned())
+        );
     }
 }
