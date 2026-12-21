@@ -464,13 +464,17 @@ pub(super) fn json_page(
         if saved.offset > saved.length {
             return Err(Error::InvalidCursor);
         }
-        if len < saved.length
-            || (saved.length == len && saved.modified != meta.modified().ok())
-            || jsonl::anchor(&mut file, saved.offset, source.full_prefix)? != saved.anchor
-        {
+        if len < saved.length || (saved.length == len && saved.modified != meta.modified().ok()) {
             return Err(Error::Reset);
         }
-        identity.verified = Some((saved.offset, saved.anchor));
+        let digest = jsonl::verify_anchor(
+            &mut file,
+            saved.offset,
+            source.full_prefix,
+            saved.anchor,
+            saved.length == len && saved.modified.is_some(),
+        )?;
+        identity.verified = Some((saved.offset, digest));
         identity.session = cursor.session.clone();
         identity.child = saved.child;
         (saved.offset, saved.cut)

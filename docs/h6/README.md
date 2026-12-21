@@ -1,5 +1,7 @@
 # H6 · JSONL continuity
 
+Historical measurements for bfcb63f. For 0.5.1 see the [cursor upgrade contract](../transcripts.md).
+
 ## Reproduction and responsibility
 
 Agentamer v0.5.0 at `a636a7e92dd4a1d50b90dfddca6f3e9eff758f15`

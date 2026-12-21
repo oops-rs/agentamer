@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.1 (candidate)
+
+- JSONL continuations verify the first and last 4096 committed bytes.
+  Stable mutable files can opt into full-prefix verification per bookmark
+  with `Source::verify_jsonl_prefix()`. This can be expensive on long files.
+- Resume unchanged 0.5.0 JSONL bookmarks in default mode, upgrading their
+  anchors during the poll. If the file grew before upgrade and the old
+  windows did not cover the prefix, rebuild on Reset. Metadata also rejects
+  shrinkage above a partially consumed edge. See [continuity](docs/transcripts.md).
+- No feature default changes. `portable-transcript` remains opt-in.
+
 ## 0.5.0
 
 - Added opt-in `portable-transcript` for versioned host-authorized items,

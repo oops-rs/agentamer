@@ -110,7 +110,15 @@ committed bytes. This catches ordinary rotation and truncation. Arbitrary
 in-place edits with growth, restored timestamps or reused identities can
 evade bounded checks. Use `Source::verify_jsonl_prefix()` for a full
 prefix check on stable mutable JSONL or rebuild from a stable snapshot.
-Existing nonempty JSONL bookmarks from 0.5.0 can reset on upgrade.
+The default reader accepts existing 0.5.0 bookmarks on the same
+source with matching length, modification time and legacy digest. Persist
+the returned cursor even on an idle poll to adopt the wider anchor.
+If the file already grew, the old 512-byte windows can validate all
+committed bytes only up to 1024 bytes. Beyond that, a legacy digest
+requires Reset. Missing timestamps can likewise require a rebuild.
+A matching timestamp is only a hint and cannot recover undetected past
+edits. Invalidate stale derived indexes separately. Full prefix mode uses
+a distinct binding and requires a fresh scan. Downgrades can reset.
 See [H6](h6/README.md) for cost and recovery.
 
 ## Privacy and repeated reads

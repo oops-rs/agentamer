@@ -87,6 +87,38 @@ pub(super) fn anchor(file: &mut fs::File, end: u64, full: bool) -> Result<[u8; 3
     Ok(hash.finalize().into())
 }
 
+// 0.5.0 hashed both 512-byte windows including their overlap. Its
+// serialized cursor has no algorithm tag. Only upgrade an unchanged
+// observation or one whose legacy windows cover every committed byte.
+// Never carry the weaker digest into a newly returned bookmark.
+pub(super) fn verify_anchor(
+    file: &mut fs::File,
+    end: u64,
+    full: bool,
+    saved: [u8; 32],
+    unchanged: bool,
+) -> Result<[u8; 32], Error> {
+    let current = anchor(file, end, full)?;
+    if current == saved {
+        return Ok(current);
+    }
+    if full || (!unchanged && end > 1024) {
+        return Err(Error::Reset);
+    }
+    let mut legacy = Sha256::new();
+    let mut buf = [0; 512];
+    let n = end.min(512) as usize;
+    for start in [0, end.saturating_sub(512)] {
+        file.seek(SeekFrom::Start(start)).map_err(|_| Error::Io)?;
+        file.read_exact(&mut buf[..n]).map_err(|_| Error::Reset)?;
+        legacy.update(&buf[..n]);
+    }
+    if <[u8; 32]>::from(legacy.finalize()) != saved {
+        return Err(Error::Reset);
+    }
+    Ok(current)
+}
+
 pub(super) fn open(source: &Source) -> Result<(fs::File, fs::Metadata), Error> {
     let mut options = fs::OpenOptions::new();
     #[cfg(unix)]
@@ -320,12 +352,23 @@ pub(super) fn poll(source: &Source, limits: Limits, batch: &mut Batch) -> Result
     if offset > 0 && state.stamp.is_some_and(|(len, _)| len == meta.len()) && state.stamp != stamp {
         return Err(Error::Reset);
     }
-    state.stamp = stamp;
     if meta.len() < offset
-        || (offset > 0 && anchor(&mut file, offset, source.full_prefix)? != state.anchor)
+        || state
+            .stamp
+            .is_some_and(|(len, _)| meta.len() < len && offset > 0)
     {
         return Err(Error::Reset);
     }
+    if offset > 0 {
+        state.anchor = verify_anchor(
+            &mut file,
+            offset,
+            source.full_prefix,
+            state.anchor,
+            stamp.is_some() && state.stamp == stamp,
+        )?;
+    }
+    state.stamp = stamp;
     let progress = scan(
         &mut file,
         &meta,

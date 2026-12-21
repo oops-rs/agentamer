@@ -169,3 +169,97 @@ fn bounded_ranges_cover_all_bytes_through_two_windows() {
         );
     }
 }
+
+#[test]
+fn legacy_idle_upgrades_both_edges_before_the_next_append() {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    let f = NamedTempFile::new().unwrap();
+    let t = Transcript::open(Source::claude(f.path())).unwrap();
+    let view = t.content();
+    let limits = Limits::default();
+    for n in [200, 512, 768, 1024, 1025, 4096, 12000] {
+        let row = b"{\"type\":\"user\",\"message\":{\"content\":\"hi\"}}\n";
+        let mut bytes = vec![b' '; n - row.len()];
+        bytes.extend(row);
+        fs::write(f.path(), &bytes).unwrap();
+        let page = view.poll_both(&BothCursor::default(), limits).unwrap();
+        let current = serde_json::to_value(&page.next).unwrap();
+        let mut legacy = current.clone();
+        let mut digest = Sha256::new();
+        digest.update(&bytes[..n.min(512)]);
+        digest.update(&bytes[n.saturating_sub(512)..]);
+        let hash = serde_json::json!(digest.finalize().to_vec());
+        legacy["metadata"]["jsonl"]["anchor"] = hash.clone();
+        legacy["content"]["json"]["anchor"] = hash;
+        let joint = serde_json::from_value(legacy.clone()).unwrap();
+        let meta = serde_json::from_value(legacy["metadata"].clone()).unwrap();
+        let content = serde_json::from_value(legacy["content"].clone()).unwrap();
+        let upgraded = view.poll_both(&joint, limits).unwrap();
+        assert!(upgraded.content.records.is_empty());
+        assert_eq!(serde_json::to_value(&upgraded.next).unwrap(), current);
+        assert_eq!(
+            serde_json::to_value(t.poll(&meta, limits).unwrap().next).unwrap(),
+            current["metadata"]
+        );
+        assert_eq!(
+            serde_json::to_value(view.poll(&content, limits).unwrap().next).unwrap(),
+            current["content"]
+        );
+        assert_eq!(
+            view.before(&content, limits).unwrap().records,
+            page.content.records
+        );
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(f.path())
+            .unwrap()
+            .write_all(row)
+            .unwrap();
+        assert_eq!(
+            view.poll_both(&upgraded.next, limits)
+                .unwrap()
+                .content
+                .records
+                .len(),
+            1
+        );
+        if n <= 1024 {
+            assert_eq!(
+                view.poll_both(&joint, limits)
+                    .unwrap()
+                    .content
+                    .records
+                    .len(),
+                1
+            );
+        } else {
+            assert!(matches!(view.poll_both(&joint, limits), Err(Error::Reset)));
+        }
+    }
+}
+
+#[test]
+fn shrink_above_a_paged_edge_invalidates_metadata_too() {
+    let f = NamedTempFile::new().unwrap();
+    fs::write(f.path(), b"{}\n{}\n{}\n").unwrap();
+    let t = Transcript::open(Source::codex(f.path())).unwrap();
+    let limits = Limits {
+        records: 1,
+        ..Default::default()
+    };
+    let first = t
+        .content()
+        .poll_both(&BothCursor::default(), limits)
+        .unwrap();
+    assert_eq!(first.content.next.line_boundary(), Some(3));
+    f.as_file().set_len(6).unwrap();
+    assert!(matches!(
+        t.poll(&first.metadata.next, limits),
+        Err(Error::Reset)
+    ));
+    assert!(matches!(
+        t.content().poll_both(&first.next, limits),
+        Err(Error::Reset)
+    ));
+}
