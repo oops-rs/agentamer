@@ -17,6 +17,8 @@ use tokio::{
 };
 pub mod client;
 mod config;
+#[cfg(feature = "codex-duplex")]
+pub mod duplex;
 pub use config::{
     ExpectedHook, ExpectedHookSource, SessionConfig, command_hash, session_flags_source_path,
 };

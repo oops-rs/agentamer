@@ -3,8 +3,9 @@
 //! pings answered, close honoured. Over any byte stream, so the same code
 //! runs on a unix socket and through `codex app-server proxy`'s stdio.
 //!
-//! The peer is a local process the user runs, so `Sec-WebSocket-Accept` is
-//! not checked and the masking key need not be unpredictable.
+//! The legacy handshake assumes the peer is a local process the user runs, so `Sec-WebSocket-Accept` is
+//! not checked. The opt-in duplex client verifies the upgrade, uses fresh
+//! random masks, and applies stricter frame and message limits.
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -41,7 +42,7 @@ fn seed() -> u64 {
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// Standard base64 with padding.
-fn base64(bytes: &[u8]) -> String {
+pub(super) fn base64(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let b = [
@@ -86,7 +87,7 @@ fn bad(msg: impl Into<String>) -> io::Error {
 
 impl WebSocket {
     /// Send the upgrade request and wait for `101`.
-    pub async fn handshake(mut stream: Box<dyn Stream>) -> io::Result<Self> {
+    pub async fn handshake(stream: Box<dyn Stream>) -> io::Result<Self> {
         let mut rng = seed();
         let mut key = [0u8; 16];
         for chunk in key.chunks_mut(8) {
@@ -98,7 +99,18 @@ impl WebSocket {
              Sec-WebSocket-Key: {}\r\nSec-WebSocket-Version: 13\r\n\r\n",
             base64(&key)
         );
+        Self::upgrade(stream, request, rng, None, |_| Ok(())).await
+    }
+
+    pub(super) async fn upgrade(
+        mut stream: Box<dyn Stream>,
+        request: String,
+        rng: u64,
+        limit: Option<usize>,
+        verify: impl FnOnce(&[u8]) -> io::Result<()>,
+    ) -> io::Result<Self> {
         stream.write_all(request.as_bytes()).await?;
+        drop(request);
         stream.flush().await?;
         let mut buf = Vec::new();
         let head_end = loop {
@@ -133,6 +145,7 @@ impl WebSocket {
         if status != "101" {
             return Err(bad(format!("upgrade refused: HTTP {status}")));
         }
+        verify(&buf[..head_end])?;
         buf.drain(..head_end);
         let (read, write) = tokio::io::split(stream);
         Ok(Self {
@@ -140,6 +153,7 @@ impl WebSocket {
                 read,
                 buf,
                 message: Vec::new(),
+                limit,
                 in_message: false,
             },
             writer: WsWriter { write, rng },
@@ -209,6 +223,7 @@ pub struct WsReader {
     /// A fragmented message so far.
     message: Vec<u8>,
     in_message: bool,
+    limit: Option<usize>,
 }
 
 impl WsReader {
@@ -253,6 +268,26 @@ impl WsReader {
         };
         if len > MAX_MESSAGE {
             return Err(bad(format!("frame of {len} bytes")));
+        }
+        if let Some(limit) = self.limit {
+            let opcode = b0 & 15;
+            let valid = match opcode {
+                0 => self.in_message,
+                1 => !self.in_message,
+                8..=10 => b0 & 128 != 0 && len <= 125 && !(opcode == 8 && len == 1),
+                _ => false,
+            };
+            if !valid
+                || masked
+                || b0 & 0x70 != 0
+                || (b1 == 126 && len < 126)
+                || (b1 == 127 && len <= 65535)
+            {
+                return Err(bad("invalid server frame"));
+            }
+            if opcode < 8 && len > limit.saturating_sub(self.message.len()) {
+                return Err(bad("message too long"));
+            }
         }
         let mask_len = if masked { 4 } else { 0 };
         self.need(header + mask_len + len).await?;
@@ -305,7 +340,7 @@ impl WsReader {
 
 /// The sending half: masked frames out.
 pub struct WsWriter {
-    write: WriteHalf<Box<dyn Stream>>,
+    pub(super) write: WriteHalf<Box<dyn Stream>>,
     rng: u64,
 }
 
@@ -409,6 +444,7 @@ mod tests {
             read,
             buf: Vec::new(),
             message: Vec::new(),
+            limit: None,
             in_message: false,
         };
         {

@@ -19,6 +19,7 @@ process = ["dep:serde", "dep:libc"]
 pty = ["tokio/net", "rustix?/termios", "rustix?/time", "process", "dep:anyhow", "dep:tokio", "dep:pty-process", "dep:rustix"]
 terminal = ["pty", "dep:vt100", "dep:unicode-width", "dep:tracing"]
 codex = ["pty", "dep:serde_json", "dep:sha2", "dep:thiserror", "dep:toml", "dep:tracing"]
+codex-duplex = ["codex", "dep:getrandom", "dep:httparse", "dep:sha1"]
 claude = ["pty", "dep:serde_json", "dep:sha2"]
 agy = ["pty", "dep:serde_json"]
 runtime = ["process", "pty", "terminal", "codex", "claude", "agy"]
@@ -33,6 +34,9 @@ transcript-claude = ["dep:memchr", "dep:hmac", "dep:serde", "dep:serde_json", "d
 transcript-agy = ["dep:sha2-agy", "dep:hmac", "dep:serde", "dep:sha2", "dep:rusqlite"]
 
 [dependencies]
+getrandom = { version = "0.4", optional = true }
+httparse = { version = "1", optional = true }
+sha1 = { version = "0.10", optional = true }
 memchr = { version = "2", optional = true, default-features = false }
 hmac = { version = "0.12", optional = true }
 rusqlite = { version = "0.39", optional = true, features = ["bundled", "limits"] }
@@ -86,7 +90,7 @@ unwrap_used = "warn"
 
 [package.metadata.docs.rs]
 all-features = false
-features = ["runtime", "acp", "portable-transcript", "transcript-content", "transcript-codex", "transcript-claude", "transcript-agy"]
+features = ["runtime", "codex-duplex", "acp", "portable-transcript", "transcript-content", "transcript-codex", "transcript-claude", "transcript-agy"]
 rustdoc-args = ["--cfg", "docsrs"]
 
 [profile.release]
