@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.1 (candidate)
+## 0.5.1
 
 - JSONL continuations verify the first and last 4096 committed bytes.
   Stable mutable files can opt into full-prefix verification per bookmark
