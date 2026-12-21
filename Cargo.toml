@@ -126,3 +126,7 @@ required-features = ["acp-test-support"]
 [[example]]
 name = "content_pages"
 required-features = ["transcript-content", "transcript-codex", "transcript-claude", "transcript-agy"]
+
+[[example]]
+name = "codex_duplex"
+required-features = ["codex-duplex"]

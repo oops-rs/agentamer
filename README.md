@@ -64,6 +64,7 @@ by all dependents.
 | `pty` | `process` plus Tokio PTY or ConPTY sessions |
 | `terminal` | `pty` plus emulation, keyboard, scrollback and prompt detection |
 | `codex`, `claude`, `agy` | Each adds its adapter to `pty` independently |
+| `codex-duplex` | `codex` plus [authenticated loopback RPC](docs/codex-duplex.md) and ordered notifications |
 | `runtime` (default) | All six native hosting features |
 | `acp` | Async ACP v1, optional host services, explicit session restoration |
 | `acp-test-support` | ACP plus a scripted agent for tests |

@@ -14,12 +14,19 @@ use sha1::{Digest, Sha1};
 use std::{collections::HashSet, fmt, io};
 use tokio::{io::AsyncWriteExt, net::TcpStream};
 
-/// The two independent RPC directions may use the same ID.
+/// The two independent RPC directions may use the same ID. String IDs are
+/// limited to 4096 UTF-8 bytes so pending state stays bounded on large frames.
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Id {
     Integer(i64),
     String(String),
+}
+
+impl Id {
+    fn valid(&self) -> bool {
+        !matches!(self, Self::String(s) if s.len() > 4096)
+    }
 }
 
 impl fmt::Debug for Id {
@@ -250,7 +257,6 @@ impl Duplex {
     }
 
     async fn send(&mut self, value: Value) -> io::Result<()> {
-        self.open()?;
         let text = value.to_string();
         if text.len() > self.limit {
             return Err(io::Error::new(
@@ -271,8 +277,11 @@ impl Duplex {
     }
 
     /// Write one request without consuming any events. No automatic replay.
+    /// At capacity, returns `WouldBlock` before sending. Drain responses
+    /// with [`Self::next`] before submitting more requests.
     pub async fn request(&mut self, id: Id, method: &str, params: Value) -> io::Result<()> {
-        if method.is_empty() || self.pending.contains(&id) {
+        self.open()?;
+        if !id.valid() || method.is_empty() || self.pending.contains(&id) {
             return Err(invalid());
         }
         if self.pending.len() >= 64 {
@@ -284,7 +293,9 @@ impl Duplex {
         Ok(())
     }
 
+    /// Send a notification without reserving a response ID.
     pub async fn notify(&mut self, method: &str, params: Value) -> io::Result<()> {
+        self.open()?;
         if method.is_empty() {
             return Err(invalid());
         }
@@ -293,6 +304,7 @@ impl Duplex {
 
     /// The host supplies the method-specific result, including any approval decision.
     pub async fn respond(&mut self, id: Id, result: Value) -> io::Result<()> {
+        self.open()?;
         if !self.requests.contains(&id) {
             return Err(invalid());
         }
@@ -301,7 +313,9 @@ impl Duplex {
         Ok(())
     }
 
+    /// Send a protocol error for a pending server request. Use a public, fixed message.
     pub async fn reject(&mut self, id: Id, code: i64, message: &str) -> io::Result<()> {
+        self.open()?;
         if !self.requests.contains(&id) {
             return Err(invalid());
         }
@@ -345,7 +359,9 @@ impl Duplex {
                             return Err(invalid());
                         }
                         Incoming::ServerRequest { id, .. }
-                            if self.requests.len() >= 64 || !self.requests.insert(id.clone()) =>
+                            if !id.valid()
+                                || self.requests.len() >= 64
+                                || !self.requests.insert(id.clone()) =>
                         {
                             return Err(invalid());
                         }
@@ -368,3 +384,6 @@ impl Duplex {
         self.writer.write.shutdown().await
     }
 }
+
+#[cfg(test)]
+mod tests;
