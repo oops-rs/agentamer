@@ -85,6 +85,20 @@ fn bad(msg: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg.into())
 }
 
+fn verify_status(head: &[u8]) -> io::Result<()> {
+    // Reason phrases and headers can contain credentials or body text.
+    let line = head.split(|b| *b == b'\n').next().unwrap_or_default();
+    let status = std::str::from_utf8(line)
+        .ok()
+        .and_then(|line| line.split_ascii_whitespace().nth(1))
+        .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or_else(|| bad("invalid upgrade status"))?;
+    if status != "101" {
+        return Err(bad(format!("upgrade refused: HTTP {status}")));
+    }
+    Ok(())
+}
+
 impl WebSocket {
     /// Send the upgrade request and wait for `101`.
     pub async fn handshake(stream: Box<dyn Stream>) -> io::Result<Self> {
@@ -99,7 +113,7 @@ impl WebSocket {
              Sec-WebSocket-Key: {}\r\nSec-WebSocket-Version: 13\r\n\r\n",
             base64(&key)
         );
-        Self::upgrade(stream, request, rng, None, |_| Ok(())).await
+        Self::upgrade(stream, request, rng, None, verify_status).await
     }
 
     pub(super) async fn upgrade(
@@ -131,19 +145,6 @@ impl WebSocket {
         };
         if head_end > MAX_HEAD {
             return Err(bad("upgrade response too long"));
-        }
-        // Reason phrases and headers can contain credentials or body text.
-        let line = buf[..head_end]
-            .split(|b| *b == b'\n')
-            .next()
-            .unwrap_or_default();
-        let status = std::str::from_utf8(line)
-            .ok()
-            .and_then(|line| line.split_ascii_whitespace().nth(1))
-            .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))
-            .ok_or_else(|| bad("invalid upgrade status"))?;
-        if status != "101" {
-            return Err(bad(format!("upgrade refused: HTTP {status}")));
         }
         verify(&buf[..head_end])?;
         buf.drain(..head_end);

@@ -49,7 +49,7 @@ loop {
   bytes. Limit outstanding requests to 64 per direction. A further client
   request returns `WouldBlock` before writing. A further server request,
   duplicate pending request, unknown response or malformed input is fatal.
-  Only the numeric RPC error code is surfaced. Drain promptly even when a
+  RPC errors require a numeric code and string message. Only the code is surfaced. Drain promptly even when a
   progress channel is full. A slow reader may be disconnected upstream.
 - Reply immediately to server requests, even before the initiating response.
   Use `respond` for method-specific results such as a command approval
@@ -78,11 +78,22 @@ a temporary home, a dedicated loopback server and a local Responses fixture.
 It takes an example binary and a trusted Codex executable, no model endpoint.
 
 ```sh
-cargo test --locked --no-default-features --features codex-duplex --lib duplex::
-cargo test --locked --release --no-default-features --features codex-duplex --lib duplex::tests::measure_roundtrip -- --ignored --nocapture
-cargo build --locked --no-default-features --features codex-duplex --example codex_duplex
+cargo test --frozen --no-default-features --features codex-duplex --lib duplex::
+cargo test --frozen --release --no-default-features --features codex-duplex --lib duplex::tests::measure_roundtrip -- --ignored --nocapture
+cargo test --frozen --no-default-features --features codex-duplex --example codex_duplex
+python3 -I scripts/h7/test_real.py
+cargo build --frozen --no-default-features --features codex-duplex --example codex_duplex
 python3 -I scripts/h7/real.py target/debug/examples/codex_duplex /absolute/path/to/codex
 ```
+
+The probe requires HTTP 401/403 for the bad token, checks effective read-only
+and untrusted policy, and verifies ordered user and assistant markers in the
+model requests. It accepts a single final answer (including absent phase for
+legacy providers), ignores commentary and fails on error notifications.
+The fourth round requires disconnect without a terminal result. The outer
+runner owns a fresh process group and checks cleanup on return and timeout.
+This covers neither descendants that leave the group nor killing the runner
+itself. The sandbox allows loopback traffic. Use trusted binaries only.
 
 The benchmark alternates established loopback connections, discards 100
 warm-up pairs and reports 1,000 raw round trips per arm. Both arms serialize

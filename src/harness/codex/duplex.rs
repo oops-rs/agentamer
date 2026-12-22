@@ -85,11 +85,15 @@ fn verify(head: &[u8], expected: &str) -> io::Result<()> {
     let bad = || io::Error::new(io::ErrorKind::InvalidData, "invalid WebSocket upgrade");
     let mut headers = [httparse::EMPTY_HEADER; 64];
     let mut response = httparse::Response::new(&mut headers);
-    if !response.parse(head).map_err(|_| bad())?.is_complete()
+    if response.parse(head).map_err(|_| bad())? != httparse::Status::Complete(head.len())
         || response.version != Some(1)
-        || response.code != Some(101)
     {
         return Err(bad());
+    }
+    match response.code {
+        Some(101) => {}
+        Some(401 | 403) => return Err(io::ErrorKind::PermissionDenied.into()),
+        _ => return Err(bad()),
     }
     let mut accept = false;
     let mut upgrade = false;
@@ -171,12 +175,14 @@ fn parse(text: &str) -> io::Result<Incoming> {
             id,
             result: Ok(result),
         }),
-        (None, Some(id), None, None, Some(error)) => Ok(Incoming::Response {
-            id,
-            result: Err(RpcError {
-                code: error["code"].as_i64().ok_or_else(invalid)?,
-            }),
-        }),
+        (None, Some(id), None, None, Some(error)) if error["message"].is_string() => {
+            Ok(Incoming::Response {
+                id,
+                result: Err(RpcError {
+                    code: error["code"].as_i64().ok_or_else(invalid)?,
+                }),
+            })
+        }
         _ => Err(invalid()),
     }
 }
@@ -198,6 +204,7 @@ pub struct Duplex {
 impl Duplex {
     /// Upgrade an already connected loopback stream. Pass the raw ephemeral
     /// bearer (not its digest). Pass a text message limit in bytes (1 to 16,777,216).
+    /// A well-formed HTTP 401 or 403 returns [`io::ErrorKind::PermissionDenied`].
     pub async fn connect_loopback(
         stream: TcpStream,
         token: &str,
@@ -352,7 +359,19 @@ impl Duplex {
                 ws::Incoming::Ping(data) => {
                     self.control = Some(io::Cursor::new(client_frame(10, &data, random()?)))
                 }
-                ws::Incoming::Close(_) => {
+                ws::Incoming::Close(payload) => {
+                    // The frame reader has already excluded a one-byte payload.
+                    if let [hi, lo, reason @ ..] = payload.as_slice() {
+                        let code = u16::from_be_bytes([*hi, *lo]);
+                        if !matches!(code,1000..=1003 | 1007..=1014 | 3000..=4999)
+                            || std::str::from_utf8(reason).is_err()
+                        {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "invalid WebSocket close",
+                            ));
+                        }
+                    }
                     self.control = Some(io::Cursor::new(client_frame(8, &[], random()?)));
                     self.closing = true;
                 }

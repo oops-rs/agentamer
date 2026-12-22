@@ -4,12 +4,54 @@ import json
 import os
 from pathlib import Path
 import runpy
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 events = runpy.run_path(str(Path(__file__).resolve().parents[1] / "real-transcripts.py"))["codex"]
+
+
+def alive(group):
+    try:
+        os.killpg(group, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def run_group(command, env, cwd, timeout):
+    proc = subprocess.Popen(command, env=env, cwd=cwd, start_new_session=True)
+    try:
+        if proc.wait(timeout):
+            raise RuntimeError("fixture process failed")
+        if alive(proc.pid):
+            raise RuntimeError("fixture left same-group children")
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait(timeout=5)
+        deadline = time.monotonic() + 5
+        while alive(proc.pid):
+            if time.monotonic() >= deadline:
+                raise RuntimeError("fixture group still alive")
+            time.sleep(0.02)
+
+
+def valid_input(items, n):
+    markers = [(item.get("role"), part.get("text"))
+               for item in items if isinstance(item, dict)
+               for part in item.get("content") or [] if isinstance(part, dict)
+               and part.get("text") in ("H7Q1", "H7A1", "H7Q2", "H7A2", "H7Q3", "H7Q4")]
+    expected = [("user", "H7Q1"), ("assistant", "H7A1"), ("user", "H7Q2"),
+                ("assistant", "H7A2"), ("user", "H7Q3"), ("user", "H7Q4")]
+    print("synthetic markers", markers, flush=True)
+    return markers == expected[:(1, 3, 5, 6)[n - 1]]
+
 
 
 class Model(http.server.BaseHTTPRequestHandler):
@@ -24,15 +66,12 @@ class Model(http.server.BaseHTTPRequestHandler):
             self.send_error(404)
             return
         data = json.loads(self.rfile.read(size))
-        body = json.dumps(data["input"])
         n = len(self.server.calls) + 1
-        if f"H7Q{n}" not in body or n > 4:
+        if n > 4 or not valid_input(data.get("input") or [], n):
             self.server.unexpected += 1
             self.send_error(400)
             return
         self.server.calls.append(n)
-        if n == 2:
-            assert "H7Q1" in body and "H7A1" in body
         if n >= 3:
             (self.server.work / f"arrived-{n}").touch()
             self.server.release.wait(35)
@@ -83,9 +122,10 @@ stream_max_retries=0
                    H7_SANDBOX_BINARY=str(Path(codex).resolve(strict=True)))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            subprocess.run(["/usr/bin/sandbox-exec", "-p", profile, str(Path(example).resolve(strict=True))],
-                           env=env, cwd=server.work, timeout=190, check=True)
-            assert server.calls == [1, 2, 3, 4] and not server.unexpected
+            run_group(["/usr/bin/sandbox-exec", "-p", profile, str(Path(example).resolve(strict=True))],
+                      env=env, cwd=server.work, timeout=190)
+            if server.calls != [1, 2, 3, 4] or server.unexpected:
+                raise RuntimeError("unexpected synthetic request sequence")
             print("synthetic requests", server.calls, "resume context verified")
         finally:
             server.release.set()

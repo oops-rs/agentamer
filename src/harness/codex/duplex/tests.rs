@@ -340,7 +340,7 @@ async fn collect(c: &mut Duplex) -> io::Result<()> {
                 result: Ok(v),
             } => id = Some(v["turn"]["id"].as_str().ok_or_else(invalid)?.to_owned()),
             Incoming::Notification { method, params } => {
-                if params["threadId"] != "t" {
+                if terminal || params["threadId"] != "t" {
                     return Err(invalid());
                 }
                 let turn = match method.as_str() {
@@ -349,7 +349,15 @@ async fn collect(c: &mut Duplex) -> io::Result<()> {
                         &params["turn"]["id"]
                     }
                     "item/completed" => {
-                        answer = params["item"]["text"] == "early";
+                        let item = &params["item"];
+                        if item["type"] == "agentMessage"
+                            && (item["phase"].is_null() || item["phase"] == "final_answer")
+                        {
+                            if answer || item["text"] != "early" {
+                                return Err(invalid());
+                            }
+                            answer = true;
+                        }
                         &params["turnId"]
                     }
                     _ => return Err(invalid()),
@@ -375,7 +383,15 @@ async fn terminal_and_ack_in_either_order_wrong_identity_and_lost_ack() {
     let foreign = EARLY.replace("\"t\"", "\"other\"");
     let wrong = ACK.replace("\"u\"", "\"wrong\"");
     let interrupted = terminal.replace("\"completed\"", "\"interrupted\"");
+    let failed = terminal.replace("\"completed\"", "\"failed\"");
+    let conflict = EARLY.replace("early", "other");
+    let commentary = EARLY.replace("final_answer", "commentary");
     for (messages, ok) in [
+        (vec![EARLY, &failed, ACK], false),
+        (vec![EARLY, terminal, terminal, ACK], false),
+        (vec![ACK, &conflict, EARLY, terminal], false),
+        (vec![ACK, EARLY, &conflict, terminal], false),
+        (vec![ACK, &commentary, terminal], false),
         (vec![EARLY, terminal, ACK], true),
         (vec![ACK, EARLY, terminal], true),
         (vec![EARLY, ACK, terminal], true),
@@ -483,4 +499,47 @@ fn arrays_are_not_rpc_objects() {
         assert!(parse(text).is_err(), "accepted positional envelope");
     }
     assert!(parse(" \t\r\n{\"method\":\"fine\"}").is_ok());
+}
+
+#[test]
+fn upgrade_consumes_exact_header_and_distinguishes_denial() {
+    let short=b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: proof\r\n\nignored\r\n\r\n";
+    assert!(verify(short, "proof").is_err());
+    let denial = verify(b"HTTP/1.1 401 fixture\r\nX: fixture\r\n\r\n", "proof").unwrap_err();
+    assert_eq!(denial.kind(), io::ErrorKind::PermissionDenied);
+    assert!(!format!("{denial:?}").contains("fixture"));
+}
+
+#[tokio::test]
+async fn malformed_error_terminates_before_consuming_id() {
+    for error in [r#"{"code":-1}"#, r#"{"code":-1,"message":false}"#] {
+        let (mut c, mut p) = open(1024).await;
+        c.request(Id::Integer(7), "probe", Value::Null)
+            .await
+            .unwrap();
+        message(&mut p).await;
+        p.write_all(&frame(&format!(r#"{{"id":7,"error":{error}}}"#)))
+            .await
+            .unwrap();
+        assert_eq!(
+            c.next().await.unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            c.next().await.unwrap_err().kind(),
+            io::ErrorKind::NotConnected
+        );
+    }
+}
+
+#[tokio::test]
+async fn invalid_close_is_not_an_orderly_disconnect() {
+    for wire in [&[136, 3, 3, 232, 255][..], &[136, 2, 3, 237]] {
+        let (mut c, mut p) = open(64).await;
+        p.write_all(wire).await.unwrap();
+        assert_eq!(
+            c.next().await.unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
 }
