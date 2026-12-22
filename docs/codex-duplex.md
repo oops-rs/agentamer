@@ -1,9 +1,8 @@
 # Authenticated Codex app-server RPC
 
-Use `default-features = false, features = ["codex-duplex"]` on this checkout.
+Use `default-features = false, features = ["codex-duplex"]` with Agentamer 0.5.2 or later.
 It includes `codex` and adds optional getrandom, httparse and SHA-1 (the
 WebSocket accept proof). The ordinary `codex` and `runtime` graphs are unchanged.
-The published 0.5.1 package predates this feature.
 
 Use a dedicated server and a fresh high-entropy token per lease. Give
 `Server::start_with_config` the lowercase hex SHA-256 digest of the token's

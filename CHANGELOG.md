@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.2
+
+- Enable `codex-duplex` for authenticated loopback WebSocket connections to
+  Codex app-server. The new reader delivers notifications and approval requests
+  in wire order, including those received before a matching RPC response.
+- Client and server request IDs are tracked independently, with up to 64
+  outstanding requests per direction. Hosts decide approvals, verify turn and
+  thread identity, and reconcile interrupted requests before retrying.
+- The existing sequential client and default features are unchanged.
+  See the [duplex guide](docs/codex-duplex.md) for migration and limits.
+
 ## 0.5.1
 
 - JSONL continuations verify the first and last 4096 committed bytes.

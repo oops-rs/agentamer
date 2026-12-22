@@ -39,7 +39,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - name: Check and lint every feature slice
         run: |
-          for feature in none process pty terminal codex claude agy acp acp-test-support portable-transcript transcript-content transcript-codex transcript-claude transcript-agy runtime default all; do
+          for feature in none process pty terminal codex codex-duplex claude agy acp acp-test-support portable-transcript transcript-content transcript-codex transcript-claude transcript-agy runtime default all; do
             case "$feature" in
               none) flags=(--no-default-features) ;;
               default) flags=() ;;
@@ -54,6 +54,7 @@ jobs:
           RUSTDOCFLAGS: -D warnings
       - run: cargo test --locked
       - run: cargo test --locked --all-features
+      - run: cargo test --locked --no-default-features --features codex-duplex --lib --example codex_duplex
       - run: cargo test --locked --no-default-features --features process --lib
       - run: cargo test --locked --doc
       - run: cargo test --locked --examples

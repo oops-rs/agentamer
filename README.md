@@ -13,12 +13,12 @@ Add Agentamer to `Cargo.toml`. Rust 1.95 or later is required.
 
 ```toml
 [dependencies]
-agentamer = "0.5.1"
+agentamer = "0.5.2"
 tokio = { version = "1", features = ["rt", "macros", "time", "io-util", "net"] }
 ```
 
 For synchronous process inspection alone, use
-`agentamer = { version = "0.5.1", default-features = false, features = ["process"] }`.
+`agentamer = { version = "0.5.2", default-features = false, features = ["process"] }`.
 Agentamer does not install agent executables.
 
 ## 3. Quick Start
