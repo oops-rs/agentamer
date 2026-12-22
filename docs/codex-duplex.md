@@ -89,7 +89,9 @@ python3 -I scripts/h7/real.py target/debug/examples/codex_duplex /absolute/path/
 The probe requires HTTP 401/403 for the bad token, checks effective read-only
 and untrusted policy, and verifies ordered user and assistant markers in the
 model requests. It accepts a single final answer (including absent phase for
-legacy providers), ignores commentary and fails on error notifications.
+legacy providers), ignores commentary and fails on error notifications during a turn.
+Setup ignores non-turn, non-item notifications, including error notifications.
+It still rejects RPC errors and answers server requests before failing.
 The fourth round requires disconnect without a terminal result. The outer
 runner owns a fresh process group and checks cleanup on return and timeout.
 This covers neither descendants that leave the group nor killing the runner

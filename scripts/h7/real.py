@@ -49,7 +49,6 @@ def valid_input(items, n):
                and part.get("text") in ("H7Q1", "H7A1", "H7Q2", "H7A2", "H7Q3", "H7Q4")]
     expected = [("user", "H7Q1"), ("assistant", "H7A1"), ("user", "H7Q2"),
                 ("assistant", "H7A2"), ("user", "H7Q3"), ("user", "H7Q4")]
-    print("synthetic markers", markers, flush=True)
     return markers == expected[:(1, 3, 5, 6)[n - 1]]
 
 
