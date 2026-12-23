@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.3
 
 - Claude reasoning summaries accept documented model IDs from Claude 4 on
   instead of a fixed list, so new models no longer need a release. This adds
