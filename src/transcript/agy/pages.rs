@@ -37,7 +37,7 @@ fn check_edge(
     limits: Limits,
     batch: &mut Batch,
 ) -> Result<(Identity, Tail), Error> {
-    let id = identity(tx)?;
+    let id = identity(tx, source)?;
     if source.expected.as_ref().is_some_and(|s| s != &id.0) {
         return Err(Error::SessionMismatch);
     }
@@ -99,7 +99,8 @@ pub(super) fn project(
 ) -> (ContentRecord, Option<ContentRecord>) {
     let decoded = row.decode(session, source, true);
     let [first, second] = decoded.blocks;
-    let record = |event, blocks| {
+    let record = |mut event: Event, blocks| {
+        event.sidechain = source.parent.is_some();
         let mut item = ContentRecord::new(event, blocks);
         item.agy_step_pending = pending(row.status);
         item

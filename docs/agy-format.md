@@ -18,7 +18,8 @@ real model run is implied. CLI 1.5.30 has historical observations only.
   the separate TrajectoryType enum, which assigns CASCADE a different number.
   Parent references
   and CortexTrajectoryMetadata parent_conversation_id (5) or conflicting
-  root_conversation_id (6) indicate a non-root or ambiguous source.
+  root_conversation_id (6) indicate a non-root or ambiguous source. Only
+  an explicit declaration opens a [sub-agent](#sub-agent-conversations).
   No child database traversal. Subtrajectory pointers do not authorize
   opening their targets. executor_metadata holds opaque indexed data, with
   no independently established request accounting contract. Neither presence
@@ -51,6 +52,33 @@ real model run is implied. CLI 1.5.30 has historical observations only.
   groups and invalid wire data are rejected. There is no measured comparison
   to generated code.
 
+## Sub-agent conversations
+
+agy stores each sub-agent in its own database. Local 1.6.3 databases record
+the parent in field 5 and the first conversation of the chain in field 6,
+with an empty parent_references table.
+
+```rust,ignore
+let source = Source::agy_database(path)
+    .expect_session(child_id)
+    .agy_child_of(parent_id);
+```
+
+Authorize every child on its own. Access to a parent grants nothing, and
+no reader follows a parent to its children. Use `agy_lineage` on a database
+the host has already selected to see which IDs it records. The file makes
+that claim itself, so compare it with the IDs the host expects.
+
+* The recorded parent must equal the declared one on every read. The first
+  conversation of a longer chain is not the parent. A different parent, or
+  a main conversation opened as a child, returns `SessionMismatch`.
+* A child must name both ancestors, and neither can be the child itself.
+  Other combinations stay `Unsupported`.
+* All events are `sidechain`, so `ContextSnapshot` excludes their usage. The
+  first metadata event carries the parent in `parent_id`.
+* Cursors belong to the declared parent. The rule applies equally to
+  metadata, content, joint reads and live follows.
+
 ## Observation and recovery
 
 Choose a trusted directory and an explicit file. The session is the cascade ID,
@@ -65,7 +93,7 @@ Dropping the reader requires no asynchronous shutdown.
 
 A version-1 database must have one root trajectory, no parent references,
 ordinary metadata and row tables, integer primary indexes and supported
-step format 0. The optional main trajectory metadata blob is limited to
+step format 0. A declared sub-agent follows the same rules. The optional main trajectory metadata blob is limited to
 1 MiB. Model strings represent numeric enum codes. Timestamps are decimal
 Unix seconds with nine fractional digits. Legacy integer times use a
 seconds/milliseconds heuristic at 10^12. Other timestamp encodings such

@@ -97,7 +97,43 @@ fn open(source: &Source, limits: Limits) -> Result<Connection, Error> {
     Ok(db)
 }
 
-fn identity(db: &Connection) -> Result<(String, String), Error> {
+/// IDs recorded in one agy conversation database. See [`Source::agy_lineage`].
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AgyLineage {
+    pub session: String,
+    /// The conversation that started this sub-agent.
+    pub parent: Option<String>,
+    /// The first conversation of the chain, for a sub-agent.
+    pub root: Option<String>,
+}
+
+pub(super) fn lineage(source: &Source) -> Result<AgyLineage, Error> {
+    let db = open(source, Limits::default())?;
+    let (lineage, _) = ancestry(&db)?;
+    if source
+        .expected
+        .as_ref()
+        .is_some_and(|s| *s != lineage.session)
+    {
+        return Err(Error::SessionMismatch);
+    }
+    Ok(lineage)
+}
+
+// A sub-agent is read only when the caller names its recorded parent.
+fn identity(db: &Connection, source: &Source) -> Result<(String, String), Error> {
+    let (lineage, trajectory) = ancestry(db)?;
+    match (&source.parent, &lineage.parent) {
+        (None, None) => {}
+        (None, Some(_)) => return Err(Error::Unsupported),
+        (Some(expected), Some(parent)) if expected == parent => {}
+        (Some(_), _) => return Err(Error::SessionMismatch),
+    }
+    Ok((lineage.session, trajectory))
+}
+
+fn ancestry(db: &Connection) -> Result<(AgyLineage, String), Error> {
     // Require real tables and integer indexes before running range queries.
     let valid:bool = db.query_row(
         "SELECT (SELECT user_version FROM pragma_user_version)=1 AND
@@ -126,22 +162,44 @@ fn identity(db: &Connection) -> Result<(String, String), Error> {
         )
         .map_err(sql)?;
     let fields = proto::Fields::parse(&metadata).map_err(|_| Error::Unsupported)?;
-    if fields
-        .text(5)
-        .map_err(|_| Error::Unsupported)?
-        .is_some_and(|id| !id.is_empty())
-        || fields
-            .text(6)
-            .map_err(|_| Error::Unsupported)?
-            .is_some_and(|id| !id.is_empty() && id != root)
-        || [&root, &trajectory].iter().any(|s| {
-            !s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    let id = |tag| -> Result<Option<String>, Error> {
+        let id = fields.text(tag).map_err(|_| Error::Unsupported)?;
+        Ok(id.filter(|id| !id.is_empty()).map(String::from))
+    };
+    let (parent, origin) = (id(5)?, id(6)?);
+    // A root may name itself. A sub-agent must name both ancestors, and
+    // neither can be the sub-agent.
+    let consistent = match (&parent, &origin) {
+        (None, origin) => origin.as_ref().is_none_or(|id| *id == root),
+        (Some(parent), Some(origin)) => *parent != root && *origin != root,
+        (Some(_), None) => false,
+    };
+    if !consistent
+        || [
+            Some(&root),
+            Some(&trajectory),
+            parent.as_ref(),
+            origin.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|s| {
+            s.len() > 512
+                || !s
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
         })
     {
         return Err(Error::Unsupported);
     }
-    Ok((root, trajectory))
+    Ok((
+        AgyLineage {
+            session: root,
+            root: origin.filter(|_| parent.is_some()),
+            parent,
+        },
+        trajectory,
+    ))
 }
 
 // Avoid materializing oversized blobs, even for rows being reconciled.
@@ -282,7 +340,18 @@ pub(super) fn poll(
         batch,
         #[cfg(feature = "transcript-content")]
         None,
-    )
+    )?;
+    mark_child(source, batch);
+    Ok(())
+}
+
+// Usage of a sub-agent must never count toward its parent's context.
+fn mark_child(source: &Source, batch: &mut Batch) {
+    if source.parent.is_some() {
+        for event in &mut batch.events {
+            event.sidechain = true;
+        }
+    }
 }
 
 #[cfg(feature = "transcript-content")]
@@ -294,6 +363,7 @@ pub(super) fn poll_both(
 ) -> Result<(), Error> {
     let mut state = active(batch.next.agy.take(), batch.next.version)?;
     merge(source, &mut state, limits, batch, Some(page))?;
+    mark_child(source, batch);
     batch.next.agy = Some(state);
     for event in &batch.events {
         batch.next.identify(source, event)?;
@@ -310,7 +380,7 @@ fn merge(
 ) -> Result<(), Error> {
     let mut db = open(source, limits)?;
     let tx = db.transaction().map_err(sql)?;
-    let id = identity(&tx)?;
+    let id = identity(&tx, source)?;
     if source.expected.as_ref().is_some_and(|s| s != &id.0) {
         return Err(Error::SessionMismatch);
     }
@@ -321,6 +391,7 @@ fn merge(
         let mut meta = base(&id.0, 0, false);
         meta.index = 2;
         meta.native_id = Some(id.1.clone());
+        meta.parent_id.clone_from(&source.parent);
         batch.events.push(meta);
         state.identity = Some(id.clone());
     }

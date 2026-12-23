@@ -110,6 +110,8 @@ pub(super) fn emit(
     }
     let content = match r["type"].as_str() {
         Some("assistant" | "user") => &m["content"],
+        // Internal rows keep their identity and links, never their contents.
+        _ if base.kind == Kind::Metadata => &Value::Null,
         Some("system") if r["content"].is_null() && r["message"].is_string() => &r["message"],
         Some("system") => &r["content"],
         Some("summary") => {

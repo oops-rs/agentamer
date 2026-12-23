@@ -81,7 +81,7 @@ controls. Timings on this shared host are descriptive.
 | Context observability | Shadow | Scope each cursor to a native session. Separate occupancy and request inputs |
 | Usage statistics | Shadow | Reconcile missing usage, cache definitions and corrections before replacing totals |
 | Compaction monitoring | Partial | Real manual Codex and Claude compactions verified. Real agy checkpoint formation remains open |
-| Timeline content | Deferred | No content projection, diffs or search payloads |
+| Timeline content | Available | Opt-in `transcript-content`. The host authorizes, stores and redacts projected text |
 | Delivery confirmation | Blocked | Metadata cannot establish message receipt or action |
 | Session recovery | Conditional | RequireResume plus independent identity and replay acceptance, rescan on Reset |
 | ACP hibernation | Blocked | No production backend or application recovery acceptance |

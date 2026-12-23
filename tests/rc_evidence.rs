@@ -80,7 +80,9 @@ fn claude_consumed_prompts_survive_but_enqueue_does_not() {
         assert_eq!(r.origin, origin);
         assert_eq!(r.blocks, [Block::Text(delivery(seq))]);
     }
-    assert_eq!(rows[3].blocks, [Block::Unsupported]);
+    // Known, but not consumed: no message and none of its text.
+    assert_eq!(rows[3].event.kind, Kind::Metadata);
+    assert!(rows[3].blocks.is_empty());
 }
 
 #[test]

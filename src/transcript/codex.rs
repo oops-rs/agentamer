@@ -267,7 +267,11 @@ fn response(p: &Value, e: &mut Event, key: Option<&[u8; 32]>) -> Result<Kind, Di
             );
             Ok(Kind::ToolResult)
         }
-        Some("reasoning") => Ok(Kind::Metadata),
+        // A compaction item carries ciphertext, for example history a reviewer
+        // thread starts from. Only the compacted record is a boundary.
+        Some("reasoning" | "additional_tools" | "configuration_update" | "compaction") => {
+            Ok(Kind::Metadata)
+        }
         _ => Err(Diagnostic::UnknownRecord),
     }
 }
@@ -418,6 +422,9 @@ fn classify(
                 Kind::TurnInterrupted
             }
             Some("error") => Kind::RuntimeError,
+            // Saved only for the separate auto-review model. Codex excludes this
+            // usage from the thread total, so it is not a request of the thread.
+            Some("raw_response_completed") => Kind::Metadata,
             Some("context_compacted") => {
                 if std::mem::take(&mut state.boundary_pending) {
                     return Ok(());

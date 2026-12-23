@@ -359,6 +359,7 @@ pub(super) fn parse(
                         e.kind = Kind::Message(role);
                         e.bytes = b["text"].as_str().map(|s| s.len() as u64);
                     }
+                    Some("image" | "document") => e.kind = Kind::Message(role),
                     Some("tool_use") if role == Role::Assistant => {
                         e.kind = Kind::ToolCall;
                         e.call_id = label(&b["id"]);
@@ -420,6 +421,11 @@ fn classify(record: &Value, base: &mut Event, synthetic: bool) -> Option<Role> {
                 Some("microcompact_boundary") => Kind::Compaction(CompactionKind::Micro),
                 Some("api_error" | "error") => Kind::RuntimeError,
                 Some("informational") => Kind::Message(Role::System),
+                // Timing, hook and recap rows keep their place in the parent
+                // chain. Their text stays out of the projection.
+                Some("turn_duration" | "stop_hook_summary" | "local_command" | "away_summary") => {
+                    Kind::Metadata
+                }
                 _ => Kind::Diagnostic(Diagnostic::UnknownRecord),
             };
             base.bytes = record["content"].as_str().map(|s| s.len() as u64);
@@ -427,6 +433,10 @@ fn classify(record: &Value, base: &mut Event, synthetic: bool) -> Option<Role> {
         }
         Some("attachment") => {
             let a = &record["attachment"];
+            if a["type"].as_str().is_some_and(internal_attachment) {
+                base.kind = Kind::Metadata;
+                return None;
+            }
             let (role, content) = match a["type"].as_str() {
                 Some("queued_command") => (Role::Unknown, &a["prompt"]),
                 Some("hook_additional_context") => (Role::Injected, &a["content"]),
@@ -436,9 +446,74 @@ fn classify(record: &Value, base: &mut Event, synthetic: bool) -> Option<Role> {
             base.bytes = text(content).map(|s| s.len() as u64);
             None
         }
+        Some(kind) if bookkeeping(kind) => {
+            base.kind = Kind::Metadata;
+            None
+        }
         _ => {
             base.kind = Kind::Diagnostic(Diagnostic::UnknownRecord);
             None
         }
     }
+}
+
+// Rows Claude Code writes for itself, seen in 2.1.350 to 2.1.357. List them
+// exactly: any other type stays UnknownRecord and shows a format change.
+fn bookkeeping(kind: &str) -> bool {
+    matches!(
+        kind,
+        "agent-name"
+            | "ai-title"
+            | "api-request"
+            | "api-request-blob"
+            | "api-request-route"
+            | "api-request-shape"
+            | "artifact-autoreact-ledger"
+            | "atis-latch"
+            | "call-started"
+            | "continued-in"
+            | "cost-state"
+            | "custom-title"
+            | "data-flow-records"
+            | "derived-from"
+            | "file-history-delta"
+            | "file-history-snapshot"
+            | "last-prompt"
+            | "mode"
+            | "permission-mode"
+            | "pr-link"
+            | "queue-operation"
+            | "session-owner"
+            | "tools-used"
+    )
+}
+
+// Context that Claude Code adds or records on its own. Attachments that can
+// hold a person's input, a delivery or a file reference are not listed.
+fn internal_attachment(kind: &str) -> bool {
+    matches!(
+        kind,
+        "agent_listing_delta"
+            | "auto_mode"
+            | "command_permissions"
+            | "credential_org"
+            | "critical_system_reminder"
+            | "date"
+            | "deferred_tools_delta"
+            | "deferred_tools_record"
+            | "environment"
+            | "hook_success"
+            | "instructions"
+            | "invoked_skills"
+            | "mcp_instructions_delta"
+            | "model"
+            | "prompt_snapshot"
+            | "remote_session_change"
+            | "session_context"
+            | "silent_turn_reminder"
+            | "skill_listing"
+            | "task_reminder"
+            | "task_status"
+            | "thinking_drop"
+    )
 }

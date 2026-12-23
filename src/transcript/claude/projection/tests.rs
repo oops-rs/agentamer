@@ -216,3 +216,59 @@ fn summary_models_follow_the_documented_id_form() {
         assert!(!super::summarizes_thinking(id), "{id}");
     }
 }
+
+#[test]
+fn metadata_counts_images_as_messages() {
+    let row = json!({"type":"user","message":{"content":[{"type":"image","source":{"type":"base64","data":"PRIVATE"}}]}}).to_string();
+    let mut out = vec![];
+    super::super::parse(
+        &jsonl::Line::new(row.as_bytes(), None),
+        &mut Default::default(),
+        Event::default(),
+        &mut out,
+        None,
+    )
+    .unwrap();
+    assert_eq!(out.len(), 1);
+    assert_eq!(
+        (&out[0].kind, out[0].bytes),
+        (&Kind::Message(Role::User), None)
+    );
+}
+
+#[test]
+fn internal_rows_are_metadata_without_contents() {
+    let text = "PRIVATE";
+    for row in [
+        json!({"type":"last-prompt","leafUuid":"leaf","lastPrompt":text}),
+        json!({"type":"api-request-blob","hash":"h","message":{"role":"user","content":text}}),
+        json!({"type":"queue-operation","operation":"enqueue","content":text}),
+        json!({"type":"system","subtype":"turn_duration","uuid":"u","parentUuid":"p","durationMs":1}),
+        json!({"type":"system","subtype":"local_command","uuid":"u","parentUuid":"p","content":text}),
+        json!({"type":"attachment","uuid":"u","parentUuid":"p","attachment":{"type":"environment","content":text},"rendered":[text]}),
+    ] {
+        let rows = read(row.clone());
+        assert_eq!(rows.len(), 1, "{row}");
+        assert_eq!(rows[0].event.kind, Kind::Metadata, "{row}");
+        assert!(rows[0].blocks.is_empty(), "{row}");
+        // Consumers still need these rows to follow the parent chain.
+        assert_eq!(
+            rows[0].event.parent_id.as_deref(),
+            row["parentUuid"].as_str()
+        );
+        assert_eq!(rows[0].leaf_id.as_deref(), row["leafUuid"].as_str());
+    }
+    for row in [
+        json!({"type":"api-request-v2"}),
+        json!({"type":"system","subtype":"future"}),
+    ] {
+        assert_eq!(
+            read(row)[0].event.kind,
+            Kind::Diagnostic(Diagnostic::UnknownRecord)
+        );
+    }
+    // An unlisted attachment can hold input, so it stays visible as unsupported.
+    let other = read(json!({"type":"attachment","attachment":{"type":"future"}}));
+    assert_eq!(other[0].event.kind, Kind::Message(Role::Unknown));
+    assert_eq!(other[0].blocks, [Block::Unsupported]);
+}

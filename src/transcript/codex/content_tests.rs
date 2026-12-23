@@ -233,3 +233,85 @@ fn freeform_patch_has_ordered_paths_and_lossless_sections() {
         assert_eq!(body, patch);
     }
 }
+
+#[test]
+fn mcp_calls_and_internal_items() {
+    let item = |ty: &str, item: Value| read("event_msg", json!({"type":ty,"item":item}));
+    let call = json!({"type":"McpToolCall","id":"c","server":"senate","tool":"ask",
+        "arguments":{"command":"not a shell","query":"q"},"status":"completed",
+        "result":{"content":[{"type":"text","text":"answer"}],"isError":false}});
+    let rows = item("item_completed", call.clone());
+    assert_eq!(rows.len(), 1);
+    let e = &rows[0].event;
+    assert_eq!(e.kind, Kind::ToolResult);
+    assert_eq!(e.tool_name.as_deref(), Some("mcp__senate__ask"));
+    assert_eq!(e.tool_category(), Some(ToolCategory::Mcp));
+    assert_eq!((e.call_id.as_deref(), e.bytes), (Some("c"), Some(6)));
+    assert_eq!(e.status, Some(Status::Success));
+    // Server-defined arguments never become a shell command.
+    assert_eq!(
+        rows[0].blocks,
+        [
+            Block::Arguments(call["arguments"].to_string()),
+            Block::Output("answer".into())
+        ]
+    );
+    let mut failed = call.clone();
+    failed["result"]["isError"] = json!(true);
+    assert_eq!(
+        item("item_completed", failed.clone())[0].event.status,
+        Some(Status::Failure)
+    );
+    failed["result"] = Value::Null;
+    failed["status"] = json!("failed");
+    failed["error"] = json!({"message":"down"});
+    let rows = item("item_completed", failed);
+    assert_eq!(rows[0].event.status, Some(Status::Failure));
+    assert_eq!(rows[0].blocks[1..], [Block::Error("down".into())]);
+    let mut started = call;
+    started["status"] = json!("in_progress");
+    let rows = item("item_started", started);
+    assert_eq!(rows[0].event.kind, Kind::ToolCall);
+    assert_eq!(rows[0].event.status, None);
+    assert_eq!(rows[0].blocks.len(), 1);
+
+    let image = item(
+        "item_completed",
+        json!({"type":"ImageView","id":"i","path":"/a.png"}),
+    );
+    assert_eq!(image[0].event.tool_name.as_deref(), Some("view_image"));
+    assert!(
+        matches!(&image[0].blocks[..], [Block::Attachment { reference, .. }] if reference == "/a.png")
+    );
+
+    for rows in [
+        item(
+            "item_completed",
+            json!({"type":"ContextCompaction","id":"x"}),
+        ),
+        item(
+            "item_completed",
+            json!({"type":"Extension","kind":"clock.sleep","id":"x"}),
+        ),
+        read(
+            "event_msg",
+            json!({"type":"raw_response_completed","token_usage":{"input_tokens":9}}),
+        ),
+        read(
+            "response_item",
+            json!({"type":"compaction","encrypted_content":"PRIVATE"}),
+        ),
+        read(
+            "response_item",
+            json!({"type":"additional_tools","role":"developer","tools":["PRIVATE"]}),
+        ),
+        read(
+            "response_item",
+            json!({"type":"configuration_update","reasoning":{"effort":"PRIVATE"}}),
+        ),
+    ] {
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].event.kind, Kind::Metadata);
+        assert!(rows[0].event.usage.is_none() && rows[0].blocks.is_empty());
+    }
+}

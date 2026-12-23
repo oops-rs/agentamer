@@ -26,6 +26,13 @@ sidechain context are available. Use the stateful metadata reader for accounting
   its parent. Reverse seeks still depend on the initial usable header.
   Compactions expose their message as summary text and skip replacement
   history. Repeated physical installations remain visible.
+* McpToolCall items become a tool named `mcp__<server>__<tool>`, with raw
+  arguments, text output and any error. Server-defined arguments never become
+  a Command. `isError` or a failed status is a failure. ImageView becomes
+  `view_image` with the path as an attachment. A script can make these calls
+  without a response item, often with only a completion. Like FileChange,
+  they appear in content and not in the metadata reader. Correlate by call ID
+  before counting.
 * Unknown record types return a diagnostic. Extra fields are ignored.
   World state, retained context and tool definitions remain outside projection.
 

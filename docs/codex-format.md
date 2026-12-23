@@ -41,6 +41,15 @@ persistence formats. CLI version output alone cannot validate a transcript.
   additionally appear as an item completion. Shell exit text is heuristic.
   Reasoning, encrypted content, media, replay metadata, and dynamic tools
   are outside message extraction.
+* `rollout/src/policy.rs` saves `raw_response_completed` only for the separate
+  auto-review (guardian) model. Its response IDs have no `token_usage_record`,
+  and the thread total excludes them. The reader reports the row as metadata
+  without usage, so review spending is **not** in any Agentamer total.
+* A `compaction` response item carries encrypted history. Reviewer threads
+  start with one inherited from their parent. It is metadata. Only a
+  `compacted` record or its legacy notification is a boundary.
+  `additional_tools`, `configuration_update`, `ContextCompaction` and
+  `clock.sleep` are metadata too.
 
 ## Observation limits
 

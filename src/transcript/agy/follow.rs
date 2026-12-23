@@ -185,7 +185,7 @@ fn settle(
 }
 
 fn root(tx: &Connection, source: &Source) -> Result<Identity, Error> {
-    let id = identity(tx)?;
+    let id = identity(tx, source)?;
     if source.expected.as_ref().is_some_and(|s| s != &id.0) {
         return Err(Error::SessionMismatch);
     }

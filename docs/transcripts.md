@@ -50,6 +50,17 @@ selects a decoder, it does not prove compatibility. Check diagnostics before
 using the result. See [Codex](codex-format.md), [Claude](claude-format.md),
 [agy](agy-format.md) and the [standalone example](../examples/observe.rs).
 
+## Tool categories
+
+`event.tool_category()` maps a native tool name to a `ToolCategory`, such as
+`Shell`, `Edit`, `Search` or `Mcp`. Matching is exact and per runtime, so an
+unfamiliar name is `Other`. Codex `exec` is `Other` because it runs a script
+that can do anything. Results often carry no name. Take the category
+from the call with the same `call_id`.
+
+Use categories for display and counting only. The name comes from the
+transcript and says nothing about what a tool was allowed to do or did.
+
 ## Meaning and coverage
 
 * Every count is over observed events only. File start does not prove session

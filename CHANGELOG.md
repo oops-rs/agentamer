@@ -1,7 +1,25 @@
 # Changelog
 
-## 0.5.3
+## 0.6.0
 
+- Read an agy sub-agent conversation with
+  `Source::expect_session(child).agy_child_of(parent)`. The host names each
+  child and its parent, and the database must record that parent. Reading a
+  parent never opens or lists its children, and sub-agent databases stay
+  `Unsupported` without this call. `Source::agy_lineage` returns the recorded
+  IDs. Child events are marked `sidechain`.
+  [Sub-agents](docs/agy-format.md#sub-agent-conversations).
+- Known Claude Code and Codex bookkeeping records are now `Kind::Metadata`
+  without blocks, instead of `Diagnostic(UnknownRecord)` or `Unsupported`
+  placeholders. Codex content also projects MCP calls and viewed images.
+  Unlisted types still report `UnknownRecord`. Codex auto-review usage is
+  recognized but not counted. Claude images in messages count as messages.
+- `ToolCategory` and `Event::tool_category` give Claude, Codex and agy tools
+  shared categories for display and counting.
+  [Tool categories](docs/transcripts.md#tool-categories).
+- Existing cursors stay valid. Records already stored keep their old kind:
+  rebuild a projection to apply the new ones. Hosts that count diagnostics
+  will see fewer.
 - Claude reasoning summaries accept documented model IDs from Claude 4 on
   instead of a fixed list, so new models no longer need a release. This adds
   Claude Opus 5.6 and Sonnet 5.6. The feature and `reasoning_summaries()`

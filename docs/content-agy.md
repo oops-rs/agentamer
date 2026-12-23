@@ -204,4 +204,5 @@ databases, including the 65,536-byte user fixture in `transcript_bench.rs`.
 * Common Media uses MIME 1 and URI 5, source URI 25 or media ID 8.
   References are opaque. Inline bytes, thumbnails, opaque blobrefs,
   structured results, separate SQL detail columns and child trajectories
-  are outside this projection. Nothing follows a reference.
+  are outside this projection. Nothing follows a reference. A sub-agent has
+  its own database and needs [its own reader](agy-format.md#sub-agent-conversations).

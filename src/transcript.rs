@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 #[cfg(feature = "transcript-agy")]
 mod agy;
+#[cfg(feature = "transcript-agy")]
+pub use agy::AgyLineage;
 #[cfg(all(feature = "transcript-agy", feature = "transcript-content"))]
 pub use agy::{AgyChanges, AgyFollow, AgyToolArguments};
 #[cfg(feature = "transcript-claude")]
@@ -11,6 +13,8 @@ mod claude;
 #[cfg(feature = "transcript-codex")]
 mod codex;
 mod context;
+mod tool;
+pub use tool::ToolCategory;
 #[cfg(any(feature = "transcript-codex", feature = "transcript-claude"))]
 mod jsonl;
 pub use context::*;
@@ -178,6 +182,8 @@ pub struct Source {
     full_prefix: bool,
     #[cfg(feature = "transcript-agy")]
     step_window: usize,
+    #[cfg(feature = "transcript-agy")]
+    parent: Option<String>,
 }
 impl Source {
     #[cfg(feature = "transcript-codex")]
@@ -202,7 +208,34 @@ impl Source {
             full_prefix: false,
             #[cfg(feature = "transcript-agy")]
             step_window: 2,
+            #[cfg(feature = "transcript-agy")]
+            parent: None,
         }
+    }
+    /// Read an agy sub-agent conversation started by `parent`. Requires
+    /// `expect_session` with the sub-agent's own ID: authorize each child
+    /// separately, because access to a parent grants nothing here. The
+    /// database must record exactly this parent, otherwise reads return
+    /// `SessionMismatch`. Every event is marked `sidechain`. Without this
+    /// call a sub-agent database stays `Unsupported`.
+    #[cfg(feature = "transcript-agy")]
+    pub fn agy_child_of(mut self, parent: impl Into<String>) -> Self {
+        self.parent = Some(parent.into());
+        self
+    }
+    /// Conversation, parent and root IDs recorded in an agy database. Reads
+    /// no steps. The IDs are the file's own claim, not an authorization.
+    #[cfg(feature = "transcript-agy")]
+    pub fn agy_lineage(&self) -> Result<AgyLineage, Error> {
+        if self.runtime != Runtime::Agy {
+            return Err(Error::InvalidSource);
+        }
+        let binding = self.check()?;
+        let lineage = agy::lineage(self)?;
+        if self.check()? != binding {
+            return Err(Error::Reset);
+        }
+        Ok(lineage)
     }
     /// Verify the last 2..=64 consumed agy steps on each continuation.
     /// The default is two. Changing the width requires a new scan.
@@ -306,6 +339,12 @@ impl Source {
         if self.step_window != 2 {
             h.update([0xff, self.step_window as u8]);
         }
+        #[cfg(feature = "transcript-agy")]
+        if let Some(parent) = &self.parent {
+            h.update([0xfd]);
+            h.update((parent.len() as u64).to_le_bytes());
+            h.update(parent);
+        }
         #[cfg(any(feature = "transcript-codex", feature = "transcript-claude"))]
         if self.full_prefix {
             h.update([0xfe]);
@@ -355,7 +394,7 @@ impl Cursor {
         self.session.as_deref()
     }
     fn identify(&mut self, source: &Source, event: &Event) -> Result<(), Error> {
-        if (event.runtime == Runtime::Codex || !event.sidechain)
+        if (event.runtime != Runtime::Claude || !event.sidechain)
             && let Some(id) = event.session_id.as_ref()
         {
             if source.expected.as_ref().is_some_and(|s| s != id) {
@@ -392,6 +431,14 @@ impl Transcript {
             any(feature = "transcript-codex", feature = "transcript-claude")
         ))]
         if source.full_prefix && source.runtime == Runtime::Agy {
+            return Err(Error::InvalidSource);
+        }
+        #[cfg(feature = "transcript-agy")]
+        if source.parent.is_some()
+            && (source.runtime != Runtime::Agy
+                || source.expected.is_none()
+                || source.expected == source.parent)
+        {
             return Err(Error::InvalidSource);
         }
         if source.expected.as_ref().is_some_and(|id| {

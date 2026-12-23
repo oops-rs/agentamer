@@ -46,7 +46,27 @@ pub(super) fn project(
                 Some("UserMessage") => Kind::Message(Role::User),
                 Some("AgentMessage") => Kind::Message(Role::Assistant),
                 Some("Reasoning") if reasoning => Kind::Reasoning,
-                Some("Reasoning") => Kind::Metadata,
+                Some("Reasoning" | "ContextCompaction") => Kind::Metadata,
+                Some("Extension") if p["item"]["kind"] == "clock.sleep" => Kind::Metadata,
+                // Calls nested in a script have no response_item of their own.
+                Some(item @ ("McpToolCall" | "ImageView")) => {
+                    base.tool_name = Some(if item == "ImageView" {
+                        "view_image".into()
+                    } else {
+                        let part = |v| text(v).ok_or(Diagnostic::MissingIdentity);
+                        format!(
+                            "mcp__{}__{}",
+                            part(&p["item"]["server"])?,
+                            part(&p["item"]["tool"])?
+                        )
+                    });
+                    base.call_id = base.native_id.clone();
+                    if p["type"] == "item_started" {
+                        Kind::ToolCall
+                    } else {
+                        Kind::ToolResult
+                    }
+                }
                 Some("FileChange" | "Extension") => {
                     base.tool_name = Some(
                         match p["item"]["type"].as_str() {
@@ -103,7 +123,11 @@ pub(super) fn project(
                     }
                 }
             }
-            Kind::ToolCall | Kind::ToolResult => tool(raw, &mut event, &mut blocks)?,
+            Kind::ToolCall | Kind::ToolResult => match raw["type"].as_str() {
+                Some("McpToolCall") => mcp(raw, &mut event, &mut blocks),
+                Some("ImageView") => attachment(&raw["path"], &mut blocks),
+                _ => tool(raw, &mut event, &mut blocks)?,
+            },
             Kind::RuntimeError => {
                 let error = if p["type"] == "error" { p } else { &p["error"] };
                 if let Some(msg) = error.as_str().or_else(|| error["message"].as_str()) {
@@ -257,6 +281,35 @@ fn patch_diffs(patch: &str, blocks: &mut Vec<Block>) -> Result<(), Diagnostic> {
     }
     emit(path, &patch[start..]);
     Ok(())
+}
+
+// Server-defined arguments: a field named command or query proves nothing.
+fn mcp(raw: &Value, event: &mut Event, blocks: &mut Vec<Block>) {
+    if !raw["arguments"].is_null() {
+        blocks.push(Block::Arguments(string(&raw["arguments"])));
+    }
+    if event.kind != Kind::ToolResult {
+        return;
+    }
+    let result = &raw["result"];
+    let start = blocks.len();
+    if !result["content"].is_null() {
+        fragments(&result["content"], true, blocks);
+    }
+    let bytes = blocks[start..].iter().map(|b| match b {
+        Block::Output(s) => s.len() as u64,
+        _ => 0,
+    });
+    event.bytes = Some(bytes.sum());
+    if let Some(message) = raw["error"]["message"].as_str() {
+        blocks.push(Block::Error(message.into()));
+    }
+    event.status = Some(match raw["status"].as_str() {
+        _ if result["isError"] == true => Status::Failure,
+        Some("failed") => Status::Failure,
+        Some("completed") => Status::Success,
+        _ => Status::Unknown,
+    });
 }
 
 fn tool(raw: &Value, event: &mut Event, blocks: &mut Vec<Block>) -> Result<(), Diagnostic> {

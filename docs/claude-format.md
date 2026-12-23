@@ -44,6 +44,15 @@ establish that every build or provider writes the same fields.
   not imply history replacement. Interruption cannot be reliably inferred
   from silence, missing usage or arbitrary user text.
 
+* Claude Code 2.1.350 to 2.1.357 also writes rows for itself: titles, modes,
+  request logs, file snapshots, queue operations, turn timing and similar.
+  These exact types are `Kind::Metadata` and never expose their contents,
+  which can include prompts and account IDs. The same applies to internal
+  attachments such as the environment, skill listings and reminders. They
+  keep `uuid` and `parentUuid` because later messages can link to them. An
+  enqueued prompt is not evidence that the model received it. Any other
+  top-level type or system subtype is `UnknownRecord`.
+
 ## Limits and local check
 
 An isolated 2.1.347 fake-provider run produced assistant records with
