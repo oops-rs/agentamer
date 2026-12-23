@@ -49,8 +49,9 @@ Measure SQLite and WAL reads separately.
 * On the same connection an unchanged `PRAGMA data_version` lets idle
   and catch-up polls reuse prior validation. The reader checks source
   binding, root identity and tracked rows on every poll.
-* On reaching the end in a live WAL epoch, one SQLite `dbstat` traversal
-  builds the steps page map. This initialization and the memory cost
+* On reaching the end in a live WAL epoch, or after a write forces a scan
+  while steps remain unread, one SQLite `dbstat` traversal builds the
+  steps page map with the step indexes in each leaf. This initialization and the memory cost
   scale with the table. Each map is limited to 262,144 entries.
 * A stable WAL append or historical update checks the new committed
   frames and affected step leaves, plus ordinary identity and tracked
@@ -61,7 +62,8 @@ Measure SQLite and WAL reads separately.
   WAL recycling, schema changes, unsupported layouts, some tree splits
   or deletions, a changing snapshot, and exceeded bounds can all require
   the full shape scan. The next page map build can add a second table
-  traversal. Writes during partial catch-up can also require rescanning.
+  traversal. The first write during partial catch-up scans once. Later
+  writes use the page map even with steps beyond the page or `through`.
   There is no worst-case constant bound across checkpoints or restarts.
 
 ### Checkpoint rebuilds
@@ -89,8 +91,8 @@ checks the epoch and frame salts, then checks the sample again after
 reading the delta. A physical WAL file can include uncommitted frames.
 Its length alone never establishes a commit.
 
-The optimization starts from a fully consumed table with an integer
-rowid alias. Every old interior child must remain in place. Newly
+The optimization needs an integer rowid alias. Steps above the consumed
+edge may be unread. Every old interior child must remain in place. Newly
 referenced leaves must have frames. Rewritten leaves supply physical
 rowids and counts, while SQLite supplies all row values. Overflow pages
 are tracked because a trailing column can live there. During initial traversal, the cell rank in the ordered tree identifies
@@ -102,8 +104,8 @@ even if the leaf was untouched. Unreferenced pages need no shape check.
 Missing links, duplicate ownership or inconsistent structure force a scan.
 See the [pending step benchmark](plan-c-bench/churn.md).
 
-The net increase in leaf cell count must equal the number of keys above
-the old edge. All keys at or below that edge in rewritten leaves must
+Rewritten and new leaves must hold as many keys at or below the consumed
+edge as the replaced leaves did. All of those keys must
 be known tracked keys or match cached shapes. With unique integer keys,
 a missing old key would require a compensating backfill, which fails
 that membership check. Failure to establish the proof invokes the

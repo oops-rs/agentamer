@@ -292,6 +292,7 @@ pub(in crate::transcript) fn follow(
         before.filter(|s| Some(*s) == live::stamp(&probe, source))
     };
     let mut restore_cache = None;
+    let mut scanned = false;
     if !unchanged {
         let changed = match (cache.stamp, stamp) {
             (Some(old), Some(new)) if old != new && cache.complete(state) => cache
@@ -303,7 +304,7 @@ pub(in crate::transcript) fn follow(
         // A fully checkpointed reader can hold a main-file read lock
         // while a writer recycles the WAL. Reject an unstable delta.
         if let Some(keys) = changed.filter(|_| stamp == live::stamp(&probe, source)) {
-            // The row count proof excludes deletions. Every rewritten key
+            // The consumed key count excludes deletions. Every rewritten key
             // inside the old edge must also have existed with this shape.
             for idx in keys {
                 if state.tracked.binary_search_by_key(&idx, |t| t.0).is_err() {
@@ -331,6 +332,7 @@ pub(in crate::transcript) fn follow(
                 }
             }
             cache = live::Cache::default();
+            scanned = true;
             let mut sum = Sum::default();
             let mut tracked = state.tracked.iter().map(|t| t.0).peekable();
             shapes(&tx, 0, high, |row| {
@@ -426,21 +428,15 @@ pub(in crate::transcript) fn follow(
             |r| r.get(0),
         )
         .map_err(sql)?;
-    if !out.more
+    // Map the pages at the end of the read, or once a writer has already
+    // forced a scan with steps still unread. A quiet catch-up maps once.
+    if (scanned || !out.more)
         && stamp.is_some()
         && !cache.attempted
         && settled.0 <= live::MAX as u64
-        && (right == i64::MAX
-            || !tx
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM steps WHERE idx>?1)",
-                    [right],
-                    |r| r.get::<_, bool>(0),
-                )
-                .map_err(sql)?)
     {
         cache.attempted = true;
-        cache.tree = live::Tree::load(&tx, &cache, &tracked);
+        cache.tree = live::Tree::load(&tx, &cache, &tracked, high);
     }
     tx.rollback().map_err(sql)?;
     if let Some(previous) = restore_cache {

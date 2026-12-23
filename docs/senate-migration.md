@@ -15,11 +15,10 @@ See [reader measurements](plan-c-bench/README.md) for the cost of losing
 the live cache and the first append after a checkpoint.
 
 During migration, `poll_agy(&follow, Some(native_high), limits)` can stop
-before the actual table end. While later rows exist, the reader cannot
-prove deletion coverage by comparing the whole tree to the consumed count.
-A changed database during partial catch-up can therefore require a full
-scan of consumed step shapes on each changed poll, even after reaching
-`native_high`. Keep the bound while synchronizing with a native snapshot.
+before the actual table end. The first database change while later rows
+remain unread scans all consumed step shapes once and maps the pages.
+Later changes in the same WAL epoch check only the affected pages, even
+at `native_high`. Keep the bound while synchronizing with a native snapshot.
 Once Watch owns the stream, drain to the actual end with `None` and reuse
 the live continuation. Call `release_cache()` when Watch becomes idle.
 

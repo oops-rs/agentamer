@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Claude reasoning summaries accept documented model IDs from Claude 4 on
+  instead of a fixed list, so new models no longer need a release. This adds
+  Claude Opus 5.6 and Sonnet 5.6. The feature and `reasoning_summaries()`
+  stay opt-in, and unrecognized IDs stay hidden. Rebuild stored projections
+  to fill placeholders already read.
+  [Provider requirements](docs/provider-projection.md).
+- Live agy follows no longer rescan all consumed steps on every write while
+  steps remain unread, including reads bounded by `through`. The first such
+  write scans once and maps the pages.
+  [Costs](docs/agy-follow-live.md#live-state-and-costs).
+
 ## 0.5.2
 
 - Enable `codex-duplex` for authenticated loopback WebSocket connections to

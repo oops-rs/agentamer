@@ -152,13 +152,13 @@ impl Stamp {
 }
 
 enum Node {
-    Leaf(u32),
+    // Step indexes in the leaf, so a rewrite can be compared by key.
+    Leaf(Vec<i64>),
     Branch(Vec<u32>),
 }
 
 pub(super) struct Tree {
     nodes: HashMap<u32, Node>,
-    rows: u64,
     schema: i64,
     usable: u64,
     // Each chain is keyed by SQLite rowid, not the mutable leaf or cell slot.
@@ -178,7 +178,13 @@ impl Tree {
     }
 
     // dbstat paths order the tree by key, including each cell’s overflow chain.
-    pub fn load(tx: &Connection, cache: &Cache, tracked: &[(i64, [u8; 16])]) -> Option<Self> {
+    // Steps above `high` are unread: only their indexes are needed here.
+    pub fn load(
+        tx: &Connection,
+        cache: &Cache,
+        tracked: &[(i64, [u8; 16])],
+        high: Option<i64>,
+    ) -> Option<Self> {
         // INTEGER PRIMARY KEY DESC can have a separate index. Only an
         // actual rowid alias permits interpreting cell keys as step indexes.
         let alias: bool = tx
@@ -192,6 +198,27 @@ impl Tree {
         if !alias {
             return None;
         }
+        // dbstat lists cells in key order without naming them. Match each
+        // cell's rank to the consumed and unread keys.
+        let mut keys: Vec<i64> = cache
+            .shapes
+            .keys()
+            .copied()
+            .chain(tracked.iter().map(|t| t.0))
+            .collect();
+        {
+            let mut unread = tx
+                .prepare("SELECT idx FROM steps WHERE idx>?1 LIMIT ?2")
+                .ok()?;
+            let mut rows = unread.query([high.unwrap_or(-1), MAX as i64 + 1]).ok()?;
+            while let Some(row) = rows.next().ok()? {
+                keys.push(row.get(0).ok()?);
+            }
+        }
+        if keys.len() > MAX + TRACKED {
+            return None;
+        }
+        keys.sort_unstable();
         let mut query = tx
             .prepare(
                 "SELECT pageno,pagetype,ncell,path,payload+unused
@@ -201,13 +228,12 @@ impl Tree {
         let mut usable = 4096 - 255;
         let mut chains = HashMap::<i64, Vec<u32>>::new();
         let mut owners = HashMap::new();
-        let ordered = std::cell::OnceCell::new();
         let mut leaf_start = 0usize;
         let mut leaf_path = String::new();
         let mut data = query.query([]).ok()?;
         let mut nodes = HashMap::new();
         let mut parents = Vec::new();
-        let mut rows = 0;
+        let mut rows = 0usize;
         while let Some(row) = data.next().ok()? {
             if nodes.len() + owners.len() >= MAX {
                 return None;
@@ -219,21 +245,10 @@ impl Tree {
             let path = row.get_ref(3).ok()?.as_str().ok()?;
             if kind == "overflow" {
                 // dbstat appends <cell hex>+<chain ordinal hex> to the
-                // leaf path. Match its rank to the consumed keys without
-                // another SQL scan. Do the sort only for overflow trees.
-                let keys = ordered.get_or_init(|| {
-                    let mut keys: Vec<_> = cache
-                        .shapes
-                        .keys()
-                        .copied()
-                        .chain(tracked.iter().map(|t| t.0))
-                        .collect();
-                    keys.sort_unstable();
-                    keys
-                });
+                // leaf path.
                 let (slot, ordinal) = path.strip_prefix(&leaf_path)?.split_once('+')?;
                 let rank = leaf_start.checked_add(usize::from_str_radix(slot, 16).ok()?)?;
-                if rank >= rows as usize {
+                if rank >= rows {
                     return None;
                 }
                 let key = *keys.get(rank)?;
@@ -262,14 +277,14 @@ impl Tree {
                 "leaf" => {
                     // A lower bound including the leaf header, cell pointers
                     // and at least one byte each for length and rowid.
-                    leaf_start = rows as usize;
+                    leaf_start = rows;
                     leaf_path.clear();
                     leaf_path.push_str(path);
                     if owners.is_empty() {
                         usable = usable.max(bytes + 8 + 4 * u64::from(n));
                     }
-                    rows += u64::from(n);
-                    Node::Leaf(n)
+                    rows = rows.checked_add(n as usize)?;
+                    Node::Leaf(keys.get(leaf_start..rows)?.to_vec())
                 }
                 "internal" => {
                     parents.push(id);
@@ -279,11 +294,7 @@ impl Tree {
             };
             nodes.insert(id, node);
         }
-        if !(3841..=4096).contains(&usable)
-            || ordered
-                .get()
-                .is_some_and(|keys| keys.len() != rows as usize)
-        {
+        if !(3841..=4096).contains(&usable) || keys.len() != rows {
             return None;
         }
         (!nodes.is_empty()).then_some(Self {
@@ -292,7 +303,6 @@ impl Tree {
             owners,
             chains,
             nodes,
-            rows,
             schema: schema(tx)?,
         })
     }
@@ -351,7 +361,8 @@ impl Tree {
         Some(())
     }
 
-    // Only optimize a previously drained tree. Every old child must still
+    // Steps above the consumed edge may exist and change freely. Every
+    // consumed key must stay in the rewritten leaves. Every old child must still
     // be reachable in its original position. Splits that redistribute old
     // children, missing links and DDL take the scan.
     pub fn changed(
@@ -363,9 +374,7 @@ impl Tree {
         state: &AgyFollow,
     ) -> Option<Vec<i64>> {
         let high = state.high?;
-        if schema(tx)? != self.schema
-            || self.rows != state.settled.0.checked_add(state.tracked.len() as u64)?
-        {
+        if schema(tx)? != self.schema {
             return None;
         }
         let pages = new.delta(source, old)?;
@@ -376,7 +385,7 @@ impl Tree {
             .collect();
         let mut keys = Vec::new();
         let mut added = HashSet::new();
-        let before = self.rows;
+        let mut consumed = 0usize;
         let mut roots = HashMap::new();
         while let Some(id) = todo.pop() {
             let page = &**pages.get(&id)?;
@@ -411,15 +420,16 @@ impl Tree {
                     Node::Branch(children)
                 }
                 (13, previous @ (Some(Node::Leaf(_)) | None)) => {
-                    if let Some(Node::Leaf(count)) = previous {
-                        self.rows = self.rows.checked_sub(u64::from(count))?;
+                    if let Some(Node::Leaf(old)) = previous {
+                        consumed += old.iter().filter(|&&k| k <= high).count();
                     }
-                    self.rows += n as u64;
+                    let mut leaf = Vec::with_capacity(n);
                     for i in 0..n {
                         let mut offset = u16_at(page, 8 + 2 * i)?;
                         let size = varint(page, &mut offset)?;
                         let key = i64::try_from(varint(page, &mut offset)?).ok()?;
                         keys.push(key);
+                        leaf.push(key);
                         // step_format can live on an overflow page. Follow
                         // newly written chains only when usable is exact.
                         if size > self.usable - 35 {
@@ -441,7 +451,7 @@ impl Tree {
                             return None;
                         }
                     }
-                    Node::Leaf(n as u32)
+                    Node::Leaf(leaf)
                 }
                 _ => return None,
             };
@@ -450,7 +460,7 @@ impl Tree {
                 return None;
             }
         }
-        if self.rows.checked_sub(before)? != keys.iter().filter(|&&k| k > high).count() as u64 {
+        if keys.iter().filter(|&&k| k <= high).count() != consumed {
             return None;
         }
         self.update_chains(&pages, roots, &mut keys)?;
@@ -513,7 +523,7 @@ mod tests {
             ..Default::default()
         };
         state.settled.0 = 180;
-        let mut tree = Tree::load(&db, &cache, &state.tracked).unwrap();
+        let mut tree = Tree::load(&db, &cache, &state.tracked, state.high).unwrap();
         assert_eq!(tree.owners.len(), 40);
         let mut old = stamp(&probe, &source).unwrap();
         let mut scans = 0;
@@ -525,7 +535,7 @@ mod tests {
                 )
                 .unwrap();
                 let new = stamp(&probe, &source).unwrap();
-                let fresh = Tree::load(&db, &cache, &state.tracked).unwrap();
+                let fresh = Tree::load(&db, &cache, &state.tracked, state.high).unwrap();
                 match tree.changed(&db, &source, old, new, &state) {
                     Some(keys) => {
                         assert!(keys.contains(&key));
@@ -571,8 +581,7 @@ mod tests {
         let probe = open(&s, Limits::default()).unwrap();
         let mut db = open(&s, Limits::default()).unwrap();
         let first = stamp(&probe, &s).expect("WAL marker");
-        let mut tree = Tree::load(&db, &Cache::default(), &[]).expect("tree");
-        assert_eq!(tree.rows, 2000);
+        let mut tree = Tree::load(&db, &Cache::default(), &[], None).expect("tree");
         let mut state = AgyFollow {
             high: Some(1999),
             ..Default::default()
@@ -596,5 +605,18 @@ mod tests {
             tree.changed(&db, &s, second, third, &state),
             Some(vec![123])
         );
+        // Unread steps no longer force a scan. A consumed deletion does.
+        state.high = Some(1000);
+        w.execute_batch("INSERT INTO steps(idx,step_type,status) VALUES(2001,15,3)")
+            .unwrap();
+        let fourth = stamp(&probe, &s).unwrap();
+        assert_eq!(tree.changed(&db, &s, third, fourth, &state), Some(vec![]));
+        w.execute_batch(
+            "DELETE FROM steps WHERE idx=123;
+             INSERT INTO steps(idx,step_type,status) VALUES(2002,15,3)",
+        )
+        .unwrap();
+        let fifth = stamp(&probe, &s).unwrap();
+        assert_eq!(tree.changed(&db, &s, fourth, fifth, &state), None);
     }
 }

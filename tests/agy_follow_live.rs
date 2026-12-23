@@ -228,3 +228,105 @@ fn auto_checkpoint_rebuild_keeps_historical_checks() {
         Err(Error::Reset)
     ));
 }
+
+// Unread steps beyond `through` or the page must not weaken the checks.
+#[test]
+fn partial_catch_up_still_detects_historical_changes() {
+    for size in [30, 3912, 9000] {
+        for change in [
+            "",
+            "UPDATE steps SET status=5 WHERE idx=390",
+            "DELETE FROM steps WHERE idx=390",
+            "DELETE FROM steps WHERE idx=42",
+            "UPDATE steps SET idx=43 WHERE idx=42",
+            "UPDATE steps SET idx=401 WHERE idx=42",
+            "INSERT INTO steps(idx,step_type,status,step_format) VALUES(43,15,3,0)",
+            "UPDATE steps SET status=5 WHERE idx=42",
+            "UPDATE steps SET step_payload=X'00' WHERE idx=42",
+        ] {
+            for bounded in [true, false] {
+                let (_dir, db, reader) = fixture(size);
+                let view = reader.content();
+                let limits = Limits {
+                    records: if bounded { 256 } else { 10 },
+                    ..Limits::default()
+                };
+                let through = bounded.then_some(300);
+                let mut state = view.agy_follow(Some(200), limits).unwrap();
+                // The writer keeps appending while steps remain unread.
+                for idx in 400i32..404 {
+                    let page = view.poll_agy(&state, through, limits).unwrap();
+                    state = page.next;
+                    db.execute(
+                        "INSERT INTO steps(idx,step_type,status,step_format,step_payload)
+                         VALUES(?1,15,3,0,zeroblob(?2))",
+                        (idx * 2, size),
+                    )
+                    .unwrap();
+                }
+                assert!(state.step().unwrap() < 390);
+                db.execute_batch(change).unwrap();
+                db.execute_batch(
+                    "INSERT INTO steps(idx,step_type,status,step_format) VALUES(900,15,3,0)",
+                )
+                .unwrap();
+                let restart = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+                let harmless = change.is_empty() || change.ends_with("=390");
+                for (which, cursor) in [state.clone(), state, restart].into_iter().enumerate() {
+                    let result = view.poll_agy(&cursor, through, limits);
+                    assert!(
+                        if harmless {
+                            result.is_ok()
+                        } else {
+                            matches!(result, Err(Error::Reset))
+                        },
+                        "{size} {bounded} {change} cursor {which}: {:?}",
+                        result.as_ref().map(|p| p.records.len())
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// `cargo test --release --all-features --test agy_follow_live -- --ignored --nocapture`
+#[test]
+#[ignore = "release microbenchmark for appends with unread steps"]
+fn measure_partial_catch_up() {
+    for steps in [2_000i64, 10_000] {
+        let (_dir, db, reader) = fixture(30);
+        db.execute_batch(&format!(
+            "DELETE FROM steps;
+             WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<{})
+             INSERT INTO steps(idx,step_type,status,step_format,step_payload)
+             SELECT i,15,3,0,zeroblob(3900) FROM n;",
+            steps - 1
+        ))
+        .unwrap();
+        let view = reader.content();
+        let through = Some(steps as u64 - 100);
+        let mut state = view.agy_follow(through, Limits::default()).unwrap();
+        let mut times = Vec::new();
+        for i in 0..50 {
+            db.execute(
+                "INSERT INTO steps(idx,step_type,status,step_format,step_payload)
+                 VALUES(?1,15,3,0,zeroblob(3900))",
+                [steps + i],
+            )
+            .unwrap();
+            let start = std::time::Instant::now();
+            state = view
+                .poll_agy(&state, through, Limits::default())
+                .unwrap()
+                .next;
+            times.push(start.elapsed());
+        }
+        let first = times[0];
+        times.sort();
+        println!(
+            "{steps} steps: first {first:?}, median {:?}, total {:?}",
+            times[25],
+            times.iter().sum::<std::time::Duration>()
+        );
+    }
+}
