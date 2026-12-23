@@ -235,40 +235,42 @@ pub(super) fn emit(
     Ok(())
 }
 
-// Standard Anthropic Messages responses only. Exact IDs prevent an old,
-// custom or missing model from inheriting another message's permission.
+// Anthropic documents that thinking text is only ever a summary, except for
+// accounts granted raw thinking. Claude 3.7 predates that. Accept the
+// first-party ID form `claude-<family>-<major>[-<minor>][-<yyyymmdd>]` from
+// Claude 4 on, so new models work without a release. Everything else,
+// including Claude 3, decorated proxy names and other vendors, stays hidden.
 #[cfg(feature = "transcript-reasoning-summaries")]
 fn summarizes_thinking(model: &str) -> bool {
-    matches!(
-        model,
-        "claude-sonnet-4-0"
-            | "claude-sonnet-4-20250514"
-            | "claude-opus-4-0"
-            | "claude-opus-4-20250514"
-            | "claude-opus-4-1"
-            | "claude-opus-4-1-20250805"
-            | "claude-sonnet-4-5"
-            | "claude-sonnet-4-5-20250929"
-            | "claude-haiku-4-5"
-            | "claude-haiku-4-5-20251001"
-            | "claude-opus-4-5"
-            | "claude-opus-4-5-20251101"
-            | "claude-sonnet-4-6"
-            | "claude-opus-4-6"
-            | "claude-opus-4-7"
-            | "claude-opus-4-8"
-            | "claude-opus-5"
-            | "claude-sonnet-5"
-            | "claude-opus-5-5"
-            | "claude-sonnet-5-5"
-            | "claude-haiku-5-5"
-            | "claude-fable-5"
-            | "claude-fable-5-1"
-            | "claude-fable-5-2"
-            | "claude-mythos-5"
-            | "claude-mythos-5-1"
-            | "claude-mythos-5-2"
-    )
+    fn number(s: &str) -> Option<u32> {
+        (!s.starts_with('0') || s == "0")
+            .then_some(s)
+            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))?
+            .parse()
+            .ok()
+    }
+    let Some((family, version)) = model
+        .strip_prefix("claude-")
+        .and_then(|rest| rest.split_once('-'))
+    else {
+        return false;
+    };
+    if family.is_empty() || !family.bytes().all(|b| b.is_ascii_lowercase()) {
+        return false;
+    }
+    let mut parts: Vec<_> = version.split('-').collect();
+    if parts.len() > 1 && parts.last().is_some_and(|p| p.len() == 8) {
+        let date = parts.pop().and_then(number);
+        if !date.is_some_and(|d| (20_250_000..30_000_000).contains(&d)) {
+            return false;
+        }
+    }
+    let short = |s: &str| number(s).filter(|_| s.len() <= 2);
+    match parts[..] {
+        [major] => short(major).is_some_and(|n| n >= 4),
+        [major, minor] => short(major).is_some_and(|n| n >= 4) && short(minor).is_some(),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

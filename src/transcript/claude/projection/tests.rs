@@ -172,3 +172,47 @@ fn rejects_bad_envelopes_before_emitting() {
         assert!(out.is_empty());
     }
 }
+
+#[cfg(feature = "transcript-reasoning-summaries")]
+#[test]
+fn summary_models_follow_the_documented_id_form() {
+    for id in [
+        "claude-sonnet-4-0",
+        "claude-sonnet-4-20250514",
+        "claude-opus-4-1-20250805",
+        "claude-haiku-4-5-20251001",
+        "claude-opus-4-8",
+        "claude-opus-5",
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
+        "claude-fable-5-2",
+        "claude-mythos-5",
+        "claude-newfamily-12-10",
+    ] {
+        assert!(super::summarizes_thinking(id), "{id}");
+    }
+    for id in [
+        "",
+        "<synthetic>",
+        "claude-3-7-sonnet-20250219",
+        "claude-3-5-haiku-latest",
+        "claude-sonnet-3-7",
+        "claude-sonnet-4-6-proxy",
+        "claude-sonnet-4-6-20251001-v1",
+        "claude-sonnet-4-6-1",
+        "claude-sonnet-20250514",
+        "claude-sonnet-4-99999999",
+        "claude-sonnet-04",
+        "claude-sonnet-+5",
+        "claude-sonnet-",
+        "claude--5",
+        "Claude-opus-5",
+        "claude-opus-5 ",
+        "anthropic/claude-opus-5",
+        "us.anthropic.claude-opus-5",
+        "glm-5",
+        "deepseek-reasoner",
+    ] {
+        assert!(!super::summarizes_thinking(id), "{id}");
+    }
+}

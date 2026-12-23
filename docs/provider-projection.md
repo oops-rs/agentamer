@@ -12,14 +12,15 @@ summary text out of search, logs and stored checkpoints.
   Exclude proxies and accounts granted full thinking. The
   [provider documentation](https://platform.claude.com/docs/en/build-with-claude/thinking)
   describes summarized and omitted display and the special-access exception.
-  The reader checks each assistant message against an explicit list of
-  [model IDs](https://platform.claude.com/docs/en/about-claude/models/overview).
-  Missing, legacy and unknown IDs, empty thinking and redacted blocks
-  produce empty placeholders. An ID cannot verify account settings.
-  Keep new IDs disabled until reviewed. A family prefix cannot establish
-  how an unknown version or a proxy stored its thinking. For each model
-  addition, verify the standard provider behavior and extend the positive
-  and negative cases in `tests/provider_projection.rs`.
+  The provider [states](https://platform.claude.com/docs/en/build-with-claude/thinking/faq)
+  that no `display` value returns raw thinking, so the rule covers model
+  versions, not individual models. Each assistant message needs an ID of the
+  form `claude-<family>-<major>[-<minor>][-<yyyymmdd>]` with major version
+  4 or later. New models that keep this form need no Agentamer release.
+  Missing IDs, Claude 3, other vendors, platform-prefixed or decorated proxy
+  names, empty thinking and redacted blocks produce empty placeholders.
+  An ID cannot verify account settings or a proxy that reuses a Claude name.
+  Revisit the rule if the provider changes that statement.
 * Antigravity planner thinking stays excluded. The
   [Gemini API](https://ai.google.dev/gemini-api/docs/thinking#summaries)
   describes thought summaries, but the
