@@ -7,25 +7,46 @@
 //! # Program status
 //!
 //! A program can say what state it is in, rather than leave the host to
-//! guess from its screen:
+//! guess from its screen. The host implements revision 0.4 of the
+//! [program status protocol](https://www.superlogical.com/rex/docs/build/program-status):
 //!
 //! ```text
-//! ESC ] 7501 ; <state> [; kind=<kind>] [; message=<text>] BEL | ST
+//! OSC 7501 ; state=<state> [: kind=<kind>] [: id=<id>] [: <key>=<value>]... ST
+//! OSC 7501 ; ? ST
 //! ```
 //!
-//! `<state>` is `idle`, `working`, `done`, `blocked` or `error`. `kind`
-//! says what a `blocked` or `error` waits on (`permission`, `question`,
-//! `auth`, …): a short token. `message`, when given, comes last and runs to
-//! the terminator, `;` included; the host does not keep its text. The host
-//! consumes the report: the viewer's terminal never sees it.
+//! The host answers the query itself, with or without a viewer, and lists
+//! the states and kinds it accepts. It consumes every `OSC 7501`, valid or
+//! not: the viewer's terminal never sees one. It checks `title` and `msg`
+//! as the protocol requires, but keeps neither them, `app` nor `progress`.
 //!
-//! Until a program sends one, two other sequences are taken as hints, and
-//! still reach the viewer's terminal, which may draw them:
+//! Each `id` has its own record, and a report without one sets the root
+//! record. [`Emulation::take_program`] gives one status for all of them:
+//!
+//! 1. `blocked` if any record is, with the root's `kind` or else that of
+//!    the latest blocked record;
+//! 2. `working` if any record is;
+//! 3. the root record's state;
+//! 4. without a root record, `error`, `done` or `idle`, in that order.
+//!
+//! A program is therefore `idle` only when nothing below it is running or
+//! waiting on a person. A program has to clear or finish its children: a
+//! child left `working` keeps the whole program `working`.
+//!
+//! When the program exits ([`Emulation::program_exited`]) or a shell prompt
+//! starts (`OSC 133 ; A`), only `done` and `error` records remain. A full
+//! reset (`ESC c`) removes them all.
+//!
+//! Two other sequences are hints, and still reach the viewer's terminal,
+//! which may draw them. Neither a query nor an invalid report silences them:
 //!
 //! - the `OSC 9 ; 4 ; <st> [; <pr>]` progress indicator (ConEmu, Windows
-//!   Terminal, Ghostty): `1`/`3` working, `2` error, `0` withdrawn;
+//!   Terminal, Ghostty): `1`/`3` working, `2` error, `0` withdrawn. Ignored
+//!   from the first valid report to the next full reset;
 //! - shell integration marks, `OSC 133 ; C` (a command runs) and
 //!   `OSC 133 ; D [; <exit>]` (it ended: done, or error when nonzero).
+//!   Ignored from a valid report to the next shell prompt, so the result
+//!   of one command does not hide that the next one runs.
 //!
 //! # The clipboard
 //!
@@ -37,7 +58,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::Program;
+use super::{Program, status};
 
 /// Reporting modes whose state the viewer's terminal has to share with the
 /// TUI. The attach client turns the same modes off when it detaches.
@@ -52,13 +73,13 @@ pub const END_SYNC: &[u8] = b"\x1b[?2026l";
 /// Longest unfinished sequence kept between two chunks of output.
 const CARRY: usize = 32;
 /// The longest of the OSCs below read, terminator included; a longer one
-/// is passed on unread.
-const STATUS_MAX: usize = 512;
+/// is passed on unread. `OSC 7501` has its own limit and is never passed on.
+const OSC_MAX: usize = 512;
 
 /// The OSCs the host reads, besides colour questions.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Osc {
-    /// `OSC 7501 ;`: a program's structured status report.
+    /// `OSC 7501 ;`: a program's status report or the support query.
     Status,
     /// `OSC 9 ; 4 ;`: a progress indicator.
     Progress,
@@ -82,6 +103,12 @@ fn read_osc(sequence: &[u8]) -> Option<(Osc, usize)> {
         .find(|(prefix, _)| body.starts_with(prefix))
         .map(|(prefix, osc)| (*osc, prefix.len()))
 }
+
+/// What ends a control string, or cancels it: BEL, CAN, SUB or ESC.
+fn ends_string(byte: &u8) -> bool {
+    matches!(byte, 0x07 | 0x18 | 0x1a | 0x1b)
+}
+
 /// Primary device attributes of a VT220 with ANSI colour, as common
 /// terminals report them. It claims nothing a viewer's terminal lacks.
 const DEVICE_ATTRIBUTES: &[u8] = b"\x1b[?62;22c";
@@ -308,47 +335,20 @@ pub struct Emulation {
     /// A program status change not yet taken ([`Self::take_program`]):
     /// `Some(None)` withdraws the last one.
     program: Option<Option<ProgramStatus>>,
-    /// The program has sent `OSC 7501`: progress hints no longer count.
-    structured: bool,
+    status: status::Status,
+    /// Inside an `OSC 7501` past its limit, until it ends.
+    discarding: bool,
 }
 
 /// What a program said of its state ([module docs](self)).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramStatus {
     pub state: Program,
+    /// What a `blocked` program waits on: `permission`, `question` or `auth`.
     pub kind: Option<String>,
 }
 
 impl ProgramStatus {
-    /// The payload of `OSC 7501`, after `7501;`.
-    fn parse(payload: &[u8]) -> Option<Self> {
-        let text = String::from_utf8_lossy(payload);
-        let (state, mut rest) = text.split_once(';').unwrap_or((&text, ""));
-        let state = match state.trim() {
-            "idle" => Program::Idle,
-            "working" => Program::Working,
-            "done" => Program::Done,
-            "blocked" => Program::Blocked,
-            "error" => Program::Error,
-            _ => return None,
-        };
-        let mut kind = None;
-        // `message=` is free text to the end, so it ends the fields.
-        while !rest.is_empty() && !rest.starts_with("message=") {
-            let (field, next) = rest.split_once(';').unwrap_or((rest, ""));
-            if let Some(value) = field.strip_prefix("kind=")
-                && (1..=32).contains(&value.len())
-                && value
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-            {
-                kind = Some(value.to_ascii_lowercase());
-            }
-            rest = next;
-        }
-        Some(Self { state, kind })
-    }
-
     /// The payload of `OSC 133`, after `133;`: only a command's start and
     /// end say anything of the state.
     fn shell(payload: &[u8]) -> Option<Self> {
@@ -380,10 +380,10 @@ impl ProgramStatus {
 /// How long an unfinished sequence at the end of a chunk may be and still
 /// be kept for the next.
 fn carry_limit(sequence: &[u8]) -> usize {
-    if read_osc(sequence).is_some() {
-        STATUS_MAX + 2
-    } else {
-        CARRY
+    match read_osc(sequence) {
+        Some((Osc::Status, _)) => status::SEQUENCE_MAX,
+        Some(_) => OSC_MAX + 2,
+        None => CARRY,
     }
 }
 
@@ -400,7 +400,8 @@ impl Emulation {
             osc11_terminator: None,
             carry: Vec::new(),
             program: None,
-            structured: false,
+            status: status::Status::default(),
+            discarding: false,
         }
     }
 
@@ -410,12 +411,79 @@ impl Emulation {
         self.program.take()
     }
 
+    /// The process attached to the terminal exited: only the results it
+    /// left remain. [`super::Tty::drain`] calls this at the end of output.
+    pub fn program_exited(&mut self) {
+        self.update(status::Status::exited);
+    }
+
+    /// Apply `change`, and note the status only if it is another one.
+    fn update(&mut self, change: impl FnOnce(&mut status::Status)) {
+        let before = self.status.current();
+        change(&mut self.status);
+        let after = self.status.current();
+        if before != after {
+            self.program = Some(after);
+        }
+    }
+
+    /// `OSC 7501` at the start of `data`, always consumed. `None` when it
+    /// is unfinished.
+    fn status(&mut self, data: &[u8], prefix: usize, answers: &mut Answers) -> Option<usize> {
+        let limit = data.len().min(status::SEQUENCE_MAX);
+        let Some(end) = data[2..limit].iter().position(ends_string).map(|i| 2 + i) else {
+            if data.len() < status::SEQUENCE_MAX {
+                return None;
+            }
+            self.discarding = true;
+            return Some(2);
+        };
+        let terminator: &[u8] = match (data[end], data.get(end + 1)) {
+            (0x07, _) => b"\x07",
+            (0x1b, Some(b'\\')) => b"\x1b\\",
+            (0x1b, None) => return None,
+            // Cancelled. An ESC starts the next sequence.
+            (0x1b, Some(_)) => return Some(end),
+            _ => return Some(end + 1),
+        };
+        let length = end + terminator.len();
+        let body = data[2 + prefix..end].trim_ascii();
+        if length > status::SEQUENCE_MAX {
+            // Its terminator is just past the limit.
+        } else if body == b"?" {
+            answers.colors.extend_from_slice(status::SUPPORT);
+            answers.colors.extend_from_slice(terminator);
+        } else if self.status.report(body) {
+            self.program = Some(self.status.current());
+        }
+        Some(length)
+    }
+
+    /// Length of what is left of an overlong `OSC 7501`, if it ends here.
+    fn discard(&mut self, data: &[u8]) -> Option<usize> {
+        let end = data.iter().position(ends_string)?;
+        let length = match (data[end], data.get(end + 1)) {
+            (0x1b, Some(b'\\')) => end + 2,
+            (0x1b, None) => {
+                self.carry.push(0x1b);
+                return None;
+            }
+            (0x1b, Some(_)) => end,
+            _ => end + 1,
+        };
+        self.discarding = false;
+        Some(length)
+    }
+
     /// One of [`READ`] at the start of `data`: `None` when it is none of
     /// them, `Some(None)` when it is unfinished.
-    fn read(&mut self, data: &[u8]) -> Option<Option<(usize, bool)>> {
+    fn read(&mut self, data: &[u8], answers: &mut Answers) -> Option<Option<(usize, bool)>> {
         let (osc, prefix) = read_osc(data)?;
-        let body = &data[2..data.len().min(2 + STATUS_MAX)];
-        let unfinished = || (body.len() < STATUS_MAX).then_some(None);
+        if osc == Osc::Status {
+            return Some(self.status(data, prefix, answers).map(|len| (len, true)));
+        }
+        let body = &data[2..data.len().min(2 + OSC_MAX)];
+        let unfinished = || (body.len() < OSC_MAX).then_some(None);
         let Some(len) = body.iter().position(|b| matches!(b, 0x07 | 0x1b)) else {
             return Some(unfinished().unwrap_or(Some((2, false))));
         };
@@ -428,25 +496,29 @@ impl Emulation {
         };
         let payload = &body[prefix..len];
         let length = 2 + len + terminator;
-        let hint = match osc {
-            Osc::Status => {
-                self.structured = true;
-                if let Some(status) = ProgramStatus::parse(payload) {
-                    self.program = Some(Some(status));
-                }
-                return Some(Some((length, true)));
-            }
+        match osc {
+            Osc::Status => {}
             Osc::Clipboard => {
                 let read = payload.split(|b| *b == b';').nth(1) == Some(b"?");
                 return Some(Some((length, read)));
             }
-            Osc::Progress => ProgramStatus::progress(payload),
-            Osc::Shell => ProgramStatus::shell(payload).map(Some),
-        };
-        if !self.structured
-            && let Some(status) = hint
-        {
-            self.program = Some(status);
+            Osc::Progress => {
+                if let Some(hint) = ProgramStatus::progress(payload)
+                    && self.status.progress(hint)
+                {
+                    self.program = Some(self.status.current());
+                }
+            }
+            Osc::Shell if payload.split(|b| *b == b';').next() == Some(b"A") => {
+                self.update(status::Status::prompt);
+            }
+            Osc::Shell => {
+                if let Some(hint) = ProgramStatus::shell(payload)
+                    && self.status.command(hint)
+                {
+                    self.program = Some(self.status.current());
+                }
+            }
         }
         Some(Some((length, false)))
     }
@@ -461,7 +533,16 @@ impl Emulation {
         let mut display = Vec::with_capacity(data.len());
         let mut after = Vec::new();
         let mut at = 0;
-        while let Some(start) = data[at..].iter().position(|b| *b == 0x1b).map(|i| at + i) {
+        loop {
+            if self.discarding {
+                let Some(len) = self.discard(&data[at..]) else {
+                    return (answers.finish(), display);
+                };
+                at += len;
+            }
+            let Some(start) = data[at..].iter().position(|b| *b == 0x1b).map(|i| at + i) else {
+                break;
+            };
             display.extend_from_slice(&data[at..start]);
             let was_alternate = self.keyboard.in_alternate();
             match self.sequence(&data[start..], &mut answers, &mut after) {
@@ -610,7 +691,7 @@ impl Emulation {
                 Some((end + 1, false))
             }
             b']' => {
-                if let Some(found) = self.read(data) {
+                if let Some(found) = self.read(data, answers) {
                     return found;
                 }
                 // Of the rest, only `OSC 10 ; ?` and `OSC 11 ; ?` matter, so look
@@ -660,6 +741,7 @@ impl Emulation {
                 self.keyboard = super::keyboard::Keyboard::default();
                 self.osc10_terminator = None;
                 self.osc11_terminator = None;
+                self.update(|status| *status = status::Status::default());
                 Some((2, false))
             }
             _ => Some((1, false)),
@@ -1153,73 +1235,379 @@ mod tests {
         }))
     }
 
+    fn report(body: &str) -> Vec<u8> {
+        format!("\x1b]7501;{body}\x1b\\").into_bytes()
+    }
+
+    /// The status after `bodies`, each its own report.
+    fn after(bodies: &[&str]) -> Option<(Program, Option<String>)> {
+        let mut tui = Emulation::new(Scheme::Light);
+        let mut last = None;
+        for body in bodies {
+            assert_eq!(tui.route(&report(body)), (vec![], vec![]), "{body}");
+            if let Some(status) = tui.take_program() {
+                last = status;
+            }
+        }
+        last.map(|s| (s.state, s.kind))
+    }
+
     #[test]
     fn a_program_status_report_is_read_and_kept_from_the_viewer() {
         let mut tui = Emulation::new(Scheme::Light);
-        // BEL, ST, and the text around them untouched.
-        let (answer, display) = tui.route(b"a\x1b]7501;working\x07b");
-        assert!(answer.is_empty());
-        assert_eq!(display, b"ab");
+        let (answer, display) = tui.route(b"a\x1b]7501;state=working\x07b");
+        assert_eq!((answer, display), (vec![], b"ab".to_vec()));
         assert_eq!(tui.take_program(), status(Program::Working, None));
         assert_eq!(tui.take_program(), None, "taken once");
-
-        let (_, display) =
-            tui.route(b"\x1b]7501;blocked;kind=Permission;message=Run `ls; rm`?\x1b\\c");
+        let (_, display) = tui.route(b"\x1b]7501;state=blocked:kind=permission:app=terraform:msg=QXBwbHkgMyB0byBhZGQsIDEgdG8gY2hhbmdlLCAwIHRvIGRlc3Ryb3k/\x1b\\c");
         assert_eq!(display, b"c");
         assert_eq!(
             tui.take_program(),
             status(Program::Blocked, Some("permission"))
         );
+    }
 
-        for (payload, state) in [
-            (&b"idle"[..], Program::Idle),
-            (b"done;message=ok", Program::Done),
-            (b"error;kind=auth", Program::Error),
+    #[test]
+    fn reports_follow_the_grammar() {
+        for (body, state, kind) in [
+            ("state=idle", Program::Idle, None),
+            ("state=done:msg=", Program::Done, None),
+            ("state=error:kind=auth", Program::Error, None),
+            ("kind=auth:state=blocked", Program::Blocked, Some("auth")),
+            ("state=blocked:kind=Question", Program::Blocked, None),
+            ("state=blocked:kind=later", Program::Blocked, None),
+            (
+                " state = blocked : kind = question ",
+                Program::Blocked,
+                Some("question"),
+            ),
+            // Unknown keys and malformed pairs are skipped.
+            ("future=x:state=working", Program::Working, None),
+            (
+                "junk:=x:State=idle:a;b=c:state=working::",
+                Program::Working,
+                None,
+            ),
+            ("state=working:progress=900", Program::Working, None),
+            ("state=working:app=a/b", Program::Working, None),
+            // The last value wins, but a malformed pair is no value.
+            ("state=idle:state=working", Program::Working, None),
+            ("state=working:state=id le", Program::Working, None),
+            // Unpadded text, and text outside ASCII.
+            ("state=working:msg=aGk", Program::Working, None),
+            ("state=working:title=w6k=", Program::Working, None),
         ] {
-            let mut report = b"\x1b]7501;".to_vec();
-            report.extend_from_slice(payload);
-            report.push(0x07);
-            assert!(tui.route(&report).1.is_empty());
-            assert_eq!(tui.take_program().unwrap().unwrap().state, state);
+            assert_eq!(
+                after(&[body]),
+                Some((state, kind.map(str::to_owned))),
+                "{body}"
+            );
         }
+    }
 
-        // An unknown state or a malformed kind is not believed, and still
-        // consumed.
-        assert!(tui.route(b"\x1b]7501;sleeping\x07").1.is_empty());
+    #[test]
+    fn an_invalid_report_changes_nothing_and_is_consumed() {
+        let long = |key: &str, n| format!("state=idle:{key}={}", "A".repeat(n));
+        for body in [
+            String::new(),
+            "working".into(),
+            "blocked;kind=permission;message=old format".into(),
+            "kind=permission".into(),
+            "state=".into(),
+            "state=sleeping".into(),
+            "state=Idle".into(),
+            // Bad base64: length, padding, alphabet.
+            "state=idle:msg=aGkab".into(),
+            "state=idle:msg=aGk==".into(),
+            "state=idle:msg=a_k=".into(),
+            "state=idle:msg=a=Gk".into(),
+            // Not UTF-8, a newline, DEL and a C1 control.
+            "state=idle:msg=/w==".into(),
+            "state=idle:msg=YQpi".into(),
+            "state=idle:title=fw==".into(),
+            "state=idle:title=woU=".into(),
+            // Every occurrence is checked, whichever wins.
+            "msg=/w==:state=idle:msg=aGk=".into(),
+            "state=idle:id=".into(),
+            "state=idle:id=a//b".into(),
+            "state=idle:id=a=b".into(),
+            "state=idle:id=a/b/c/d/e/f/g/h/i".into(),
+            long("id", 33),
+            long("app", 33),
+            long("title", 260),
+            long("msg", 2736),
+            // 2732 digits fit, but decode to 2049 bytes.
+            long("msg", 2732),
+            format!("state=idle:{}=x", "k".repeat(17)),
+        ] {
+            assert_eq!(
+                after(&["state=blocked:kind=auth", &body]),
+                Some((Program::Blocked, Some("auth".into()))),
+                "{body}"
+            );
+            // Hints still count.
+            let mut tui = Emulation::new(Scheme::Light);
+            tui.route(&report(&body));
+            assert_eq!(tui.take_program(), None, "{body}");
+            tui.route(b"\x1b]9;4;3\x07");
+            assert_eq!(tui.take_program(), status(Program::Working, None), "{body}");
+            tui.route(b"\x1b]133;D;1\x07");
+            assert_eq!(tui.take_program(), status(Program::Error, None), "{body}");
+        }
+        let limit = format!("state=idle:id={}", vec!["a".repeat(15); 8].join("/"));
+        assert_eq!(after(&[&limit]), Some((Program::Idle, None)));
+        // "MDAw" repeated: 2048 bytes in 2731 digits, and 192 in 256.
+        let full = |n: usize| "MDAw".repeat(n / 4 + 1)[..n].to_owned();
+        let largest = format!("state=idle:msg={}:title={}", full(2731), full(256));
+        assert_eq!(after(&[&largest]), Some((Program::Idle, None)));
+    }
+
+    #[test]
+    fn the_support_query_is_answered_with_and_without_a_viewer() {
+        let support =
+            "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth";
+        let mut tui = Emulation::new(Scheme::Light);
+        for attached in [false, true] {
+            if attached {
+                tui.viewer(Colors {
+                    device_attributes: true,
+                    ..Colors::default()
+                });
+                tui.attach();
+            }
+            for end in ["\x07", "\x1b\\"] {
+                let query = format!("\x1b]7501;?{end}");
+                for split in 1..=query.len() {
+                    let (mut answer, mut display) = tui.route(&query.as_bytes()[..split]);
+                    let rest = tui.route(&query.as_bytes()[split..]);
+                    answer.extend(rest.0);
+                    display.extend(rest.1);
+                    assert_eq!(answer, format!("{support}{end}").into_bytes());
+                    assert!(display.is_empty());
+                }
+            }
+            assert_eq!(tui.take_program(), None);
+        }
+        // The answer precedes the device attributes that close the probe.
+        let mut tui = Emulation::new(Scheme::Light);
+        assert_eq!(
+            tui.output(b"\x1b]7501;?\x07\x1b[c"),
+            [support.as_bytes(), b"\x07", DEVICE_ATTRIBUTES].concat()
+        );
+        tui.route(b"\x1b]9;4;3\x07");
+        assert_eq!(tui.take_program(), status(Program::Working, None));
+        // A reply that comes back is neither a report nor a query.
+        assert_eq!(
+            tui.route(format!("{support}\x07").as_bytes()),
+            (vec![], vec![])
+        );
         assert_eq!(tui.take_program(), None);
-        tui.route(b"\x1b]7501;blocked;kind=a b;kind=\x07");
-        assert_eq!(tui.take_program(), status(Program::Blocked, None));
     }
 
     #[test]
     fn a_program_status_report_split_across_reads_is_still_read() {
-        let report = b"\x1b]7501;blocked;kind=question;message=Which branch?\x1b\\after";
-        for split in 1..report.len() - 5 {
+        let body = b"x\x1b]7501;state=blocked:kind=question:msg=V2hpY2ggYnJhbmNoPw==\x1b\\after";
+        for split in 1..body.len() {
             let mut tui = Emulation::new(Scheme::Light);
-            let (_, first) = tui.route(&report[..split]);
-            let (_, second) = tui.route(&report[split..]);
-            assert_eq!([first, second].concat(), b"after", "split at {split}");
+            let (_, first) = tui.route(&body[..split]);
+            let (_, second) = tui.route(&body[split..]);
+            assert_eq!([first, second].concat(), b"xafter", "split at {split}");
             assert_eq!(
                 tui.take_program(),
                 status(Program::Blocked, Some("question")),
                 "split at {split}"
             );
         }
+        let mut tui = Emulation::new(Scheme::Light);
+        let display: Vec<u8> = body.iter().flat_map(|b| tui.route(&[*b]).1).collect();
+        assert_eq!(display, b"xafter");
+        assert_eq!(
+            tui.take_program(),
+            status(Program::Blocked, Some("question"))
+        );
     }
 
     #[test]
-    fn an_overlong_or_cancelled_status_report_is_passed_on_unread() {
-        let mut tui = Emulation::new(Scheme::Light);
-        let mut long = b"\x1b]7501;working;message=".to_vec();
-        long.extend(std::iter::repeat_n(b'x', STATUS_MAX));
-        long.push(0x07);
-        let (_, display) = tui.route(&long);
-        assert_eq!(display, long);
-        assert_eq!(tui.take_program(), None);
+    fn an_overlong_or_cancelled_report_is_dropped_without_a_trace() {
+        // The whole sequence may take 4096 bytes, terminator included.
+        for (end, extra) in [
+            ("\x07", 0),
+            ("\x1b\\", 0),
+            ("\x07", 1),
+            ("\x1b\\", 1),
+            ("\x07", 9000),
+        ] {
+            let head = "\x1b]7501;state=working:";
+            let pad = 4096 - head.len() - end.len() + extra;
+            let long = format!("{head}{}{end}after", "x".repeat(pad));
+            for chunk in [1, 7, 4095, 4096, 4097, long.len()] {
+                let mut tui = Emulation::new(Scheme::Light);
+                let display: Vec<u8> = long
+                    .as_bytes()
+                    .chunks(chunk)
+                    .flat_map(|c| tui.route(c).1)
+                    .collect();
+                assert_eq!(display, b"after", "{extra} over, by {chunk}");
+                let expected = (extra == 0)
+                    .then(|| status(Program::Working, None))
+                    .flatten();
+                assert_eq!(tui.take_program(), expected, "{extra} over, by {chunk}");
+                tui.route(b"\x1b]7501;state=idle\x07");
+                assert_eq!(tui.take_program(), status(Program::Idle, None));
+            }
+        }
+        // An ESC that is not ST starts the next sequence. CAN and SUB end it.
+        for (cancelled, display) in [
+            (&b"\x1b]7501;state=working\x1b[0mz"[..], &b"\x1b[0mz"[..]),
+            (b"\x1b]7501;state=working\x18z", b"z"),
+            (b"\x1b]7501;state=working\x1az", b"z"),
+        ] {
+            let mut tui = Emulation::new(Scheme::Light);
+            assert_eq!(tui.route(cancelled).1, display);
+            assert_eq!(tui.take_program(), None);
+        }
+    }
 
-        let (_, display) = tui.route(b"\x1b]7501;working\x1b[0m");
-        assert_eq!(display, b"\x1b]7501;working\x1b[0m");
+    #[test]
+    fn a_child_never_hides_behind_an_idle_root() {
+        use Program::*;
+        let is = |bodies: &[&str], state, kind: Option<&str>| {
+            assert_eq!(
+                after(bodies),
+                Some((state, kind.map(str::to_owned))),
+                "{bodies:?}"
+            );
+        };
+        let child = "state=blocked:kind=permission:id=a";
+        is(&["state=idle", child], Blocked, Some("permission"));
+        is(&[child, "state=idle"], Blocked, Some("permission"));
+        is(&["state=working", child], Blocked, Some("permission"));
+        is(&["state=idle", "state=working:id=a"], Working, None);
+        // The root's kind first, then the latest child's.
+        is(&["state=blocked:kind=auth", child], Blocked, Some("auth"));
+        is(
+            &[child, "state=blocked:kind=question:id=b"],
+            Blocked,
+            Some("question"),
+        );
+        // Once no child is busy, the root speaks for the program.
+        is(&["state=idle", child, "state=error:id=a"], Idle, None);
+        is(&["state=idle", child, "state=clear:id=a"], Idle, None);
+        // Without a root: error, done, idle.
+        is(
+            &["state=error:id=a", "state=done:id=b", "state=idle:id=c"],
+            Error,
+            None,
+        );
+        is(&["state=done:id=b", "state=idle:id=c"], Done, None);
+        is(&["state=idle:id=c"], Idle, None);
+        // A report replaces its record, kind included.
+        is(&["state=blocked:kind=auth", "state=blocked"], Blocked, None);
+        // A malformed id must not reach the root record.
+        is(&["state=working", "state=idle:id=a//b"], Working, None);
+    }
+
+    #[test]
+    fn clearing_removes_a_record_and_all_beneath_it() {
+        let build = [
+            "state=idle",
+            "state=working:id=build/test/one",
+            "state=clear:id=build",
+        ];
+        assert_eq!(after(&build), Some((Program::Idle, None)));
+        let other = ["state=working:id=builder", "state=clear:id=build"];
+        assert_eq!(after(&other), Some((Program::Working, None)));
+        assert_eq!(
+            after(&["state=working:id=a", "state=blocked", "state=clear"]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_new_record_past_the_cap_replaces_the_least_recently_updated() {
+        let mut tui = Emulation::new(Scheme::Light);
+        tui.route(&report("state=blocked:id=old"));
+        for n in 0..255 {
+            tui.route(&report(&format!("state=idle:id=n{n}")));
+        }
+        assert_eq!(tui.take_program(), status(Program::Blocked, None));
+        // Updated in place: nothing is removed.
+        tui.route(&report("state=working:id=old"));
+        assert_eq!(tui.take_program(), status(Program::Working, None));
+        for n in 255..510 {
+            tui.route(&report(&format!("state=idle:id=n{n}")));
+        }
+        assert_eq!(tui.take_program(), status(Program::Working, None));
+        tui.route(&report("state=idle:id=last"));
+        assert_eq!(tui.take_program(), status(Program::Idle, None));
+    }
+
+    #[test]
+    fn only_results_outlive_the_program() {
+        type End = fn(&mut Emulation);
+        let prompt: End = |tui| assert_eq!(tui.route(b"\x1b]133;A\x07").1, b"\x1b]133;A\x07");
+        for end in [prompt, Emulation::program_exited] {
+            for (bodies, left) in [
+                (&["state=working"][..], Some(None)),
+                (&["state=blocked:kind=auth"], Some(None)),
+                (&["state=idle"], Some(None)),
+                (&["state=done"], None),
+                (&["state=error"], None),
+                (
+                    &["state=done:id=a", "state=working"],
+                    status(Program::Done, None),
+                ),
+            ] {
+                let mut tui = Emulation::new(Scheme::Light);
+                bodies.iter().for_each(|body| {
+                    tui.route(&report(body));
+                });
+                tui.take_program();
+                end(&mut tui);
+                assert_eq!(tui.take_program(), left, "{bodies:?}");
+            }
+            // Hints too.
+            let mut tui = Emulation::new(Scheme::Light);
+            tui.route(b"\x1b]9;4;3\x07");
+            tui.take_program();
+            end(&mut tui);
+            assert_eq!(tui.take_program(), Some(None));
+        }
+    }
+
+    #[test]
+    fn a_full_reset_forgets_reports_but_other_resets_and_screens_do_not() {
+        let mut tui = Emulation::new(Scheme::Light);
+        tui.route(&report("state=error"));
+        tui.take_program();
+        tui.route(b"\x1b[!p\x1b[?1049h\x1b[?1049l");
         assert_eq!(tui.take_program(), None);
+        assert_eq!(tui.route(b"\x1bc").1, b"\x1bc");
+        assert_eq!(tui.take_program(), Some(None));
+        tui.route(b"\x1b]9;4;3\x07");
+        assert_eq!(tui.take_program(), status(Program::Working, None));
+    }
+
+    #[test]
+    fn the_next_command_is_not_hidden_by_the_last_result() {
+        let mut tui = Emulation::new(Scheme::Light);
+        tui.route(b"\x1b]133;C\x07");
+        tui.route(&report("state=done"));
+        tui.route(b"\x1b]133;D;0\x07\x1b]133;A\x07");
+        assert_eq!(tui.take_program(), status(Program::Done, None));
+        tui.route(b"\x1b]133;C\x07");
+        assert_eq!(tui.take_program(), status(Program::Working, None));
+        // Progress stays off until a full reset, as the protocol asks.
+        tui.route(b"\x1b]9;4;2\x07");
+        assert_eq!(tui.take_program(), None);
+        tui.route(&report("state=blocked"));
+        assert_eq!(tui.take_program(), status(Program::Blocked, None));
+        tui.route(b"\x1b]133;D;0\x07");
+        assert_eq!(
+            tui.take_program(),
+            None,
+            "the report wins within its command"
+        );
     }
 
     #[test]
@@ -1243,7 +1631,7 @@ mod tests {
         tui.route(b";1;5\x07");
         assert_eq!(tui.take_program(), status(Program::Working, None));
 
-        tui.route(b"\x1b]7501;idle\x07");
+        tui.route(b"\x1b]7501;state=idle\x07");
         assert_eq!(tui.take_program(), status(Program::Idle, None));
         let (_, display) = tui.route(b"\x1b]9;4;1;40\x07");
         assert_eq!(display, b"\x1b]9;4;1;40\x07");
@@ -1265,7 +1653,7 @@ mod tests {
         assert_eq!(tui.take_program(), status(Program::Done, None));
         tui.route(b"\x1b]133;D;127;aid=1\x07");
         assert_eq!(tui.take_program(), status(Program::Error, None));
-        tui.route(b"\x1b]7501;working\x07");
+        tui.route(b"\x1b]7501;state=working\x07");
         tui.take_program();
         tui.route(b"\x1b]133;D;1\x07");
         assert_eq!(tui.take_program(), None, "the structured report wins");

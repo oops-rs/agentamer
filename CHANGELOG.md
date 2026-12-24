@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.6.1
+
+- `OSC 7501` follows the public
+  [program status protocol](https://www.superlogical.com/rex/docs/build/program-status),
+  revision 0.4. The earlier private form (`7501;blocked;kind=...;message=...`)
+  is no longer read: programs that send it have to use
+  `7501;state=blocked:kind=...`.
+- The host answers the `7501;?` support query, with or without a viewer.
+- Queries and invalid reports no longer silence `OSC 9;4` and `OSC 133` hints.
+  After a shell prompt, `OSC 133` marks count again, so the last result does
+  not hide that the next command runs.
+- Reports with an `id` have their own records. `take_program` gives `blocked`
+  or `working` if any record is, so an idle root never hides a busy child.
+- `working`, `blocked` and `idle` end with the program, at a shell prompt and
+  on a full reset. Hosts that call `Tty::drain` need no change. Others call
+  the new `Emulation::program_exited` when the program exits.
+- Overlong and cancelled `OSC 7501` sequences no longer reach the viewer.
+- No existing Rust type or signature changes.
+
 ## 0.6.0
 
 - Read an agy sub-agent conversation with

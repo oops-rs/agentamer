@@ -77,14 +77,16 @@ Only a thread-scoped report can establish coverage for that thread.
 | Process started | `Launch::spawn` returned a session. Capture the process identity. |
 | Runtime ready | Use a native handshake or a known readiness message. A listener address alone says little about authentication. |
 | Turn started | A native turn ID or a working report records activity. |
-| Turn completed | `Program::Done` can mean OSC 7501 completion or OSC 133 command completion. Check the native result separately. |
+| Turn completed | `Program::Done` can mean OSC 7501 `state=done` or OSC 133 command completion. Check the native result separately. |
 | Process exited | `wait` gives the exit status. A lost binding alone gives no exit code. |
 | Tool execution result | Claude `Finished` includes a fingerprint over the tool name and recursively key-sorted JSON input, plus failure and interruption flags. Missing legacy flags default to false. |
 | Approval requested | A Claude request, pending notice or screen prompt may require input. Screen detection is heuristic. |
 | Approval resolved | Correlate a native decision or application receipt with the pending request. A disappearing prompt cannot prove permission was granted. |
 
 `observed_at` provides monotonic nanoseconds within a boot. `ProgramReport`
-records the reported `Program` state and its timestamp. `Screen::last_output`
+records the reported `Program` state and its timestamp. One state stands for
+all `OSC 7501` records of a program: see the `terminal::emulation` module docs
+for how it is chosen and when it ends. `Screen::last_output`
 tracks screen activity. A repaint can happen without a new turn. None of the
 eight signals establishes business task acceptance. The embedding application
 sets acceptance criteria, determines which evidence to trust and arranges

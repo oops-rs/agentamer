@@ -10,7 +10,7 @@
 //!   prose rarely looks like it. A standalone “Esc to dismiss” footer also
 //!   identifies a modal that needs input.
 //!
-//! A program that says it is blocked (`OSC 7501 ; blocked`,
+//! A program that says it is blocked (`OSC 7501 ; state=blocked`,
 //! [`super::emulation`]) needs neither: its word is enough.
 //!
 //! Once both hold the host writes a marker file, `screen-prompt`, with

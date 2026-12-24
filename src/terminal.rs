@@ -8,6 +8,7 @@ pub mod keys;
 pub mod prompt;
 pub mod screen;
 pub mod scroll;
+mod status;
 mod vt;
 
 /// Monotonic nanoseconds shared by processes on this machine during one boot.
@@ -40,7 +41,7 @@ pub fn observed_at() -> u64 {
 pub enum Program {
     Idle,
     Working,
-    /// Turn or command completion (e.g. OSC 7501;done or OSC 133;D;0).
+    /// Turn or command completion (e.g. `OSC 7501;state=done` or `OSC 133;D;0`).
     /// This never establishes task acceptance.
     Done,
     /// Waiting on a person: a permission, a question, a login.
@@ -123,6 +124,8 @@ impl Tty {
                 result = reader.read(&mut buf) => result,
             };
             let Ok(n @ 1..) = result else {
+                self.emulation().program_exited();
+                self.record_program();
                 break;
             };
             // A TUI asks its terminal for its colours as it starts,
@@ -152,15 +155,8 @@ impl Tty {
 
     async fn process_output(&self, bytes: &[u8], batch: bool) -> Vec<u8> {
         let _gate = self.output_gate.lock().await;
-        let (answer, display, program) = {
-            let mut emulation = self.emulation();
-            let (answer, display) = emulation.route(bytes);
-            (answer, display, emulation.take_program())
-        };
-        if let Some(status) = program {
-            tracing::debug!(state = ?status.as_ref().map(|s| s.state), kind = ?status.as_ref().and_then(|s| s.kind.as_deref()), "program status");
-            self.screen.report_program(status.map(|s| s.state));
-        }
+        let (answer, display) = self.emulation().route(bytes);
+        self.record_program();
         if !answer.is_empty() {
             self.screen.flush_output();
             // A native terminal may answer DA as soon as the viewer sees
@@ -177,6 +173,14 @@ impl Tty {
                 .process_output(&display, batch.then(tokio::time::Instant::now));
         }
         display
+    }
+
+    fn record_program(&self) {
+        let program = self.emulation().take_program();
+        if let Some(status) = program {
+            tracing::debug!(state = ?status.as_ref().map(|s| s.state), kind = ?status.as_ref().and_then(|s| s.kind.as_deref()), "program status");
+            self.screen.report_program(status.map(|s| s.state));
+        }
     }
 
     /// Set the PTY's size, the viewer's doing or a watcher's fit; watchers
@@ -224,5 +228,50 @@ impl Tty {
         self.emulation
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::pty::Launch;
+
+    /// Run `script` on a PTY to its end and return the recorded state.
+    async fn left_by(script: &str) -> anyhow::Result<(Vec<u8>, Option<Program>)> {
+        let session = Launch::new("/bin/sh").args(["-c", script]).spawn(24, 80)?;
+        let mut child = session.child;
+        let tty = Arc::new(Tty::new(session.writer, Scheme::Light, 24, 80));
+        let (feed, mut seen) = broadcast::channel(64);
+        let drained = tty.clone().drain(session.reader, feed);
+        tokio::time::timeout(Duration::from_secs(20), drained).await?;
+        child.wait().await?;
+        let mut display = Vec::new();
+        while let Ok(bytes) = seen.try_recv() {
+            display.extend(bytes);
+        }
+        Ok((display, tty.screen.program().map(|report| report.state)))
+    }
+
+    #[tokio::test]
+    async fn a_hosted_program_gets_its_answer_and_leaves_only_results() -> anyhow::Result<()> {
+        // The reply ends in BEL, as asked, and never reaches the viewer.
+        let query = r"stty raw -echo; printf 'a\033]7501;?\007b'; dd bs=1 count=79 2>/dev/null | tail -c 11 | tr '\007' '!'";
+        let (display, state) = left_by(query).await?;
+        assert_eq!(
+            display,
+            b"abstion,auth!",
+            "{:?}",
+            display.escape_ascii().to_string()
+        );
+        assert_eq!(state, None);
+        for (last, left) in [
+            ("working", None),
+            ("idle", None),
+            ("done", Some(Program::Done)),
+        ] {
+            let script = format!(r"printf '\033]7501;state=blocked\007\033]7501;state={last}\007'");
+            assert_eq!(left_by(&script).await?, (vec![], left), "{last}");
+        }
+        Ok(())
     }
 }
