@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.2
+
+- `codex::Server::start_with_config` places the dedicated app-server in its own
+  Unix process group (matching the existing Windows Job Object containment) and
+  exposes `Server::stop_group` (`std::io::Result<()>`) to terminate the server
+  and its process group and reap the leader. Dropping `Server` or failing/timing
+  out during startup also cleans up the Unix process group.
+- Added `harness::HttpServer` and `codex::SessionConfig::add_http_server` (with
+  alias `http`) to configure Streamable HTTP MCP servers (`url`,
+  `default_tools_approval_mode`, and optional `bearer_token_env_var`) so
+  short-lived bearer tokens can travel via `SessionConfig::env` instead of `-c`
+  command-line arguments.
+- No existing Rust type or signature changes.
+
 ## 0.6.1
 
 - `OSC 7501` follows the public

@@ -223,6 +223,10 @@ fn server_command(
 ) -> io::Result<Command> {
     let (cwd, trust) = launch_workspace(cwd, config.trust_keys.as_deref(), config.trust_git_root)?;
     let mut cmd = background_command(program);
+    #[cfg(unix)]
+    {
+        cmd.process_group(0);
+    }
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
@@ -332,14 +336,32 @@ fn resume_inner(
         .arg(id))
 }
 
+struct ServerChild {
+    inner: Child,
+    #[cfg(unix)]
+    pgid: rustix::process::Pid,
+}
+
+// An error after spawn (such as startup timeout or cancellation) or dropping
+// `Server` without calling `stop_group` still cleans up the process group on
+// Unix while the leader remains unreaped.
+#[cfg(unix)]
+impl Drop for ServerChild {
+    fn drop(&mut self) {
+        if self.inner.id().is_some() {
+            let _ = rustix::process::kill_process_group(self.pgid, rustix::process::Signal::KILL);
+        }
+    }
+}
+
 /// An authenticated, dedicated app-server. Keep the handle alive until
 /// the lease ends. The embedding broker holds the actual token.
 pub struct Server {
-    child: Child,
+    child: ServerChild,
     pub owner: BoundProcess,
     pub address: SocketAddrV4,
     #[cfg(windows)]
-    _job: crate::win::JobObject,
+    job: crate::win::JobObject,
 }
 
 impl Server {
@@ -360,7 +382,7 @@ impl Server {
         config: &SessionConfig,
     ) -> Result<Self> {
         let program = native_program(program.to_path_buf());
-        let mut backend = server_command(&program, cwd, digest, config)?
+        let backend = server_command(&program, cwd, digest, config)?
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -368,15 +390,30 @@ impl Server {
             .spawn()
             .context("start authenticated dedicated Codex app-server")?;
         let backend_pid = backend.id().context("dedicated Codex backend pid")?;
+        #[cfg(unix)]
+        let pgid = i32::try_from(backend_pid)
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+            .context("dedicated Codex backend process group id")?;
+        let mut child = ServerChild {
+            inner: backend,
+            #[cfg(unix)]
+            pgid,
+        };
         #[cfg(windows)]
-        let _backend_job = {
+        let job = {
             let job = crate::win::JobObject::create(true)?;
             job.admit_suspended(backend_pid)?;
             job
         };
         let owner = BoundProcess::capture(inspect(backend_pid)?.identity)?;
-        let mut report =
-            BufReader::new(backend.stderr.take().context("Codex startup report pipe")?);
+        let mut report = BufReader::new(
+            child
+                .inner
+                .stderr
+                .take()
+                .context("Codex startup report pipe")?,
+        );
         let upstream = tokio::time::timeout(timeout, startup_address(&mut report))
             .await
             .context("Codex did not report its authenticated listener")??;
@@ -385,18 +422,35 @@ impl Server {
         });
 
         Ok(Self {
-            child: backend,
+            child,
             owner,
             address: upstream,
             #[cfg(windows)]
-            _job: _backend_job,
+            job,
         })
     }
     pub async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
-        self.child.wait().await
+        self.child.inner.wait().await
     }
     pub async fn kill(&mut self) -> std::io::Result<()> {
-        self.child.kill().await
+        self.child.inner.kill().await
+    }
+    /// Terminate the app-server and its process group (Unix) or Job Object
+    /// (Windows) and reap the leader. Safe to call again after exit.
+    pub async fn stop_group(&mut self) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            crate::pty::stop_process_group(&mut self.child.inner, self.child.pgid).await
+        }
+        #[cfg(windows)]
+        {
+            if self.child.inner.id().is_none() {
+                return Ok(());
+            }
+            self.job.terminate(1)?;
+            self.child.inner.wait().await?;
+            Ok(())
+        }
     }
 }
 async fn startup_address(
@@ -756,5 +810,103 @@ mod tests {
                 .map(String::as_str),
             Some("trusted")
         );
+    }
+
+    #[cfg(unix)]
+    fn write_fake_server(dir: &Path, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join(name);
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    #[cfg(unix)]
+    async fn wait_for_pid_file(path: &Path) -> u32 {
+        for _ in 0..50 {
+            if let Ok(text) = std::fs::read_to_string(path)
+                && let Ok(pid) = text.trim().parse::<u32>()
+            {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("timed out waiting for pid file {}", path.display());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_group_terminates_server_and_descendants_and_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let pidfile = dir.path().join("child.pid");
+        let script = write_fake_server(
+            dir.path(),
+            "fake-codex",
+            "#!/bin/sh\nsleep 60 &\nprintf '%s\\n' \"$!\" > \"$FAKE_CODEX_PIDFILE\"\necho 'listening on: ws://127.0.0.1:45701' >&2\nexec sleep 60\n",
+        );
+        let mut config = SessionConfig::default();
+        config.env("FAKE_CODEX_PIDFILE", &pidfile);
+
+        let mut server = Server::start_with_config(
+            &script,
+            dir.path(),
+            "deadbeef",
+            Duration::from_secs(5),
+            &config,
+        )
+        .await
+        .unwrap();
+        assert_eq!(server.address.port(), 45_701);
+
+        let child_pid = wait_for_pid_file(&pidfile).await;
+        let grandchild = BoundProcess::capture(inspect(child_pid).unwrap().identity).unwrap();
+        assert_eq!(server.owner.liveness(), Some(true));
+        assert_eq!(grandchild.liveness(), Some(true));
+
+        server.stop_group().await.unwrap();
+        // Idempotent after the leader has been reaped.
+        server.stop_group().await.unwrap();
+
+        assert_eq!(server.owner.liveness(), Some(false));
+        for _ in 0..50 {
+            if grandchild.liveness() == Some(false) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(grandchild.liveness(), Some(false));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn startup_timeout_cleans_up_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let pidfile = dir.path().join("child.pid");
+        let script = write_fake_server(
+            dir.path(),
+            "fake-codex-hang",
+            "#!/bin/sh\nsleep 60 &\nprintf '%s\\n' \"$!\" > \"$FAKE_CODEX_PIDFILE\"\nexec sleep 60\n",
+        );
+        let mut config = SessionConfig::default();
+        config.env("FAKE_CODEX_PIDFILE", &pidfile);
+
+        let result = Server::start_with_config(
+            &script,
+            dir.path(),
+            "deadbeef",
+            Duration::from_millis(300),
+            &config,
+        )
+        .await;
+        assert!(result.is_err());
+
+        let child_pid = wait_for_pid_file(&pidfile).await;
+        for _ in 0..50 {
+            if inspect(child_pid).is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("grandchild {child_pid} survived startup timeout cleanup");
     }
 }

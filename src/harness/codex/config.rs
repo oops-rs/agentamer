@@ -1,6 +1,6 @@
 //! App-server session overrides. Trust is specific to the exact command,
 //! event, timeout and position in Codex's synthetic session-flags layer.
-use crate::harness::StdioServer;
+use crate::harness::{HttpServer, StdioServer};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -53,7 +53,7 @@ pub fn command_hash(label: &str, command: &str, timeout: i64) -> String {
     format!("sha256:{:x}", Sha256::digest(identity.to_string()))
 }
 
-/// Stdio MCP servers and up to one trusted command per event.
+/// MCP servers and up to one trusted command per event.
 /// No user or project declarations are copied into this layer.
 #[derive(Default)]
 pub struct SessionConfig {
@@ -129,6 +129,26 @@ impl SessionConfig {
         self.servers.insert(server.name.into(), entry.into());
     }
 
+    /// Add a Streamable HTTP MCP server. Pass the bearer token itself via
+    /// [`Self::env`] so it never enters `-c` process arguments.
+    pub fn http(&mut self, server: HttpServer<'_>, approval: &str) -> &mut Self {
+        self.add_http_server(server, approval)
+    }
+
+    /// Add a Streamable HTTP MCP server. Pass the bearer token itself via
+    /// [`Self::env`] so it never enters `-c` process arguments.
+    pub fn add_http_server(&mut self, server: HttpServer<'_>, approval: &str) -> &mut Self {
+        let mut entry = toml::toml! {
+            url = (server.url)
+            default_tools_approval_mode = (approval)
+        };
+        if let Some(env_var) = server.bearer_token_env_var {
+            entry.insert("bearer_token_env_var".into(), env_var.into());
+        }
+        self.servers.insert(server.name.into(), entry.into());
+        self
+    }
+
     /// Use the event's native name and its snake_case trust label.
     pub fn hook(&mut self, event: &str, label: &str, command: &str, timeout: i64) {
         let hash = command_hash(label, command, timeout);
@@ -186,6 +206,14 @@ mod tests {
             },
             "approve",
         );
+        config.http(
+            HttpServer {
+                name: "proxy",
+                url: "http://127.0.0.1:43123/mcp",
+                bearer_token_env_var: Some("EXAMPLE_MCP_TOKEN"),
+            },
+            "approve",
+        );
         for (event, label, command) in HOOKS {
             config.hook(event, label, command, 10);
         }
@@ -201,11 +229,98 @@ mod tests {
             doc["mcp_servers"]["example"]["args"][2].as_str(),
             Some("codex")
         );
+        assert_eq!(
+            doc["mcp_servers"]["proxy"]["url"].as_str(),
+            Some("http://127.0.0.1:43123/mcp")
+        );
+        assert_eq!(
+            doc["mcp_servers"]["proxy"]["bearer_token_env_var"].as_str(),
+            Some("EXAMPLE_MCP_TOKEN")
+        );
+        assert_eq!(
+            doc["mcp_servers"]["proxy"]["default_tools_approval_mode"].as_str(),
+            Some("approve")
+        );
         let states = doc["hooks"]["state"].as_table().unwrap();
         assert_eq!(states.len(), 3);
         assert_eq!(
             states[&format!("{FLAGS_PATH}:stop:0:0")]["trusted_hash"].as_str(),
             Some("sha256:314985c3d92d61423c9ee705892d5033138f1ddb4a59cf4a179b52acaa0a2033")
+        );
+    }
+
+    #[test]
+    fn http_server_optional_bearer_and_private_token_env() {
+        use std::ffi::OsStr;
+        let mut config = SessionConfig::default();
+        config
+            .env("LOCAL_MCP_TOKEN", "ephemeral-secret")
+            .add_http_server(
+                HttpServer {
+                    name: "authed",
+                    url: "http://127.0.0.1:8787/mcp",
+                    bearer_token_env_var: Some("LOCAL_MCP_TOKEN"),
+                },
+                "approve",
+            )
+            .add_http_server(
+                HttpServer {
+                    name: "open",
+                    url: "http://127.0.0.1:8788/mcp",
+                    bearer_token_env_var: None,
+                },
+                "never",
+            );
+        let args = config.overrides().collect::<Vec<_>>();
+        assert_eq!(args.len(), 1);
+        let doc: toml::Table = toml::from_str(&args[0]).unwrap();
+        let servers = doc["mcp_servers"].as_table().unwrap();
+        assert_eq!(
+            servers["authed"]["url"].as_str(),
+            Some("http://127.0.0.1:8787/mcp")
+        );
+        assert_eq!(
+            servers["authed"]["bearer_token_env_var"].as_str(),
+            Some("LOCAL_MCP_TOKEN")
+        );
+        assert_eq!(
+            servers["authed"]["default_tools_approval_mode"].as_str(),
+            Some("approve")
+        );
+        assert_eq!(
+            servers["open"]["url"].as_str(),
+            Some("http://127.0.0.1:8788/mcp")
+        );
+        assert!(
+            servers["open"]
+                .as_table()
+                .unwrap()
+                .get("bearer_token_env_var")
+                .is_none()
+        );
+        assert_eq!(
+            servers["open"]["default_tools_approval_mode"].as_str(),
+            Some("never")
+        );
+
+        let cwd = tempfile::tempdir().unwrap();
+        let cmd = super::super::server_command(
+            std::path::Path::new("fixture"),
+            cwd.path(),
+            "digest",
+            &config,
+        )
+        .unwrap();
+        let std_cmd = cmd.as_std();
+        assert!(
+            std_cmd
+                .get_envs()
+                .any(|(k, v)| k == "LOCAL_MCP_TOKEN" && v == Some(OsStr::new("ephemeral-secret")))
+        );
+        assert!(
+            !std_cmd
+                .get_args()
+                .any(|arg| arg.to_string_lossy().contains("ephemeral-secret"))
         );
     }
 

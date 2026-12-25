@@ -307,11 +307,9 @@ impl HostedChild {
     pub async fn stop_group(&mut self) -> anyhow::Result<()> {
         #[cfg(unix)]
         {
-            // Never signal a group by a recycled PID after wait().
-            if self.inner.id().is_none() {
-                return Ok(());
-            }
-            stop_group(&mut self.inner, self.pid).await
+            stop_process_group(&mut self.inner, self.pid)
+                .await
+                .context("stop the coding TUI group")
         }
         #[cfg(windows)]
         {
@@ -337,14 +335,17 @@ impl PtyReader {
 }
 
 #[cfg(unix)]
-async fn stop_group(child: &mut Child, pid: Pid) -> anyhow::Result<()> {
+pub(crate) async fn stop_process_group(child: &mut Child, pid: Pid) -> io::Result<()> {
+    // Never signal a group by a recycled PID after wait().
+    if child.id().is_none() {
+        return Ok(());
+    }
     fn send(pid: Pid, signal: Signal) -> rustix::io::Result<()> {
         match kill_process_group(pid, signal) {
             Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
             Err(error) => Err(error),
         }
     }
-    // pty-process creates the TUI's own session and process group.
     // Keep the leader unreaped until both signals have gone to that group.
     let signals = async {
         send(pid, Signal::TERM)?;
@@ -359,9 +360,9 @@ async fn stop_group(child: &mut Child, pid: Pid) -> anyhow::Result<()> {
             || child.try_wait()?.is_none()
             || test_kill_process_group(pid) != Err(rustix::io::Errno::SRCH)
         {
-            return Err(error).context("signal the coding TUI group");
+            return Err(io::Error::from(error));
         }
     }
-    child.wait().await.context("stop the coding TUI group")?;
+    child.wait().await?;
     Ok(())
 }

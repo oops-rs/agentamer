@@ -91,10 +91,11 @@ model requests. It accepts a single final answer (including absent phase for
 legacy providers), ignores commentary and fails on error notifications during a turn.
 Setup ignores non-turn, non-item notifications, including error notifications.
 It still rejects RPC errors and answers server requests before failing.
-The fourth round requires disconnect without a terminal result. The outer
-runner owns a fresh process group and checks cleanup on return and timeout.
-This covers neither descendants that leave the group nor killing the runner
-itself. The sandbox allows loopback traffic. Use trusted binaries only.
+The fourth round requires disconnect without a terminal result. `Server::start_with_config`
+places the dedicated app-server in its own Unix process group (or Windows Job Object)
+and exposes `Server::stop_group` for group cleanup (with `Drop` cleanup on startup
+timeout or error). This covers neither descendants that leave the group nor killing
+the host process itself. The sandbox allows loopback traffic. Use trusted binaries only.
 
 The benchmark alternates established loopback connections, discards 100
 warm-up pairs and reports 1,000 raw round trips per arm. Both arms serialize

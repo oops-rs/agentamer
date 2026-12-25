@@ -5,7 +5,7 @@ from Agentamer 0.2.0.
 
 ```toml
 [dependencies]
-agentamer = { version = "0.6.1", default-features = false, features = ["acp"] }
+agentamer = { version = "0.6.2", default-features = false, features = ["acp"] }
 tokio = { version = "1", features = ["rt", "macros", "time"] }
 ```
 

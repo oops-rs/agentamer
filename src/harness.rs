@@ -21,6 +21,16 @@ pub struct StdioServer<'a> {
     pub env: &'a [(&'a str, &'a str)],
 }
 
+/// Caller-selected Streamable HTTP MCP server.
+/// Pass only the environment variable name in `bearer_token_env_var` and supply
+/// the token itself via process environment (such as `SessionConfig::env`),
+/// never in `url` or `-c` arguments.
+pub struct HttpServer<'a> {
+    pub name: &'a str,
+    pub url: &'a str,
+    pub bearer_token_env_var: Option<&'a str>,
+}
+
 /// Common terminal and environment defaults for a new agent, including
 /// when a caller launches its own ACP client inside the terminal.
 pub fn command(program: &Path, cwd: &Path, scheme: Scheme) -> Launch {
